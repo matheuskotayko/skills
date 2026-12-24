@@ -14,6 +14,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 
 ### Changed
 - `quality-gate`:
+  - **Can block setups that passed before:** an active metric with a baseline value and no report now fails `check`. A metric measured in a separate job (mutation, benchmark) must leave the main config's `metrics`.
   - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
   - Babysitting asks before each push and resolves only threads opened by bots.
   - madge and oxlint are pinned to an exact version, and the examples use the version in the project's lockfile.

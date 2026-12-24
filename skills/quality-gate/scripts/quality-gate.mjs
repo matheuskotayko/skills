@@ -429,12 +429,16 @@ export function compareBenchmarks(base = {}, cur = {}, opts = {}) {
 
 // --- comparison (the ratchet) ------------------------------------------------
 // Returns { regressions, improvements, warnings, nextBaseline, rows }.
+// opts.active: metrics that must be present. One with a baseline value and no current value blocks,
+// otherwise deleting the report would be enough to get past the gate.
 // `rows` is every active metric (base/cur/delta/status) for the summary table.
 function compare(baseline, current, opts = {}) {
   const b = baseline.metrics || {};
   const c = current.metrics || {};
   const regressions = [], improvements = [], warnings = [], rows = [];
   const nextBaseline = { ...b };
+  const isMissing = (key) => b[key] != null && c[key] == null && (c[key] === null || opts.active?.includes(key));
+  const missing = (key) => regressions.push({ key, base: b[key], cur: null, missing: true });
 
   for (const [key, dir] of Object.entries(DIRECTION)) {
     const cur = c[key], base = b[key];
@@ -459,7 +463,8 @@ function compare(baseline, current, opts = {}) {
       nextBaseline[key] = cur;
       status = "absent";
     } else {
-      status = "absent"; // measured before, missing now — can't judge
+      status = "absent"; // measured before, not part of this run
+      if (isMissing(key)) { missing(key); status = "regress"; }
     }
     const delta = (cur != null && base != null) ? round(cur - base) : null;
     rows.push({ label: key, base, cur, delta, status });
@@ -468,7 +473,14 @@ function compare(baseline, current, opts = {}) {
   // security: critical > 0 always blocks; high > 0 warns. Not ratcheted.
   // cfg.securityBlockLevel: "high" makes high block too (same cut as CVSS >= 7). Unset keeps the
   // default: critical blocks, high only warns.
+  // Counts aren't ratcheted, but the first ones are recorded: they mark the metric as in use, so a
+  // report that disappears later blocks.
+  if (isMissing("security")) {
+    missing("security");
+    rows.push({ label: "security", base: null, cur: null, delta: null, status: "regress" });
+  }
   if (c.security) {
+    nextBaseline.security ??= c.security;
     const highBlocks = opts.securityBlockLevel === "high";
     if (c.security.critical > 0)
       regressions.push({ key: "security.critical", base: 0, cur: c.security.critical });
@@ -480,6 +492,10 @@ function compare(baseline, current, opts = {}) {
   }
 
   // benchmark: per-named-bench, percentage change against a tolerance band.
+  if (isMissing("benchmark")) {
+    missing("benchmark");
+    rows.push({ label: "benchmark", base: null, cur: null, delta: null, status: "regress" });
+  }
   if (c.benchmark) {
     const r = compareBenchmarks(b.benchmark, c.benchmark, opts.benchmark);
     regressions.push(...r.regressions);
@@ -490,7 +506,15 @@ function compare(baseline, current, opts = {}) {
   return { regressions, improvements, warnings, nextBaseline, rows };
 }
 
-function markdownSummary({ regressions, improvements, warnings, rows }) {
+// Where each metric comes from, to say what is missing.
+const REPORT = { coverage: "coverage", lint: "lint", complexity: "lint", mutation: "mutation", benchmark: "benchmark", security: "audit" };
+function missingSource(key, cfg) {
+  const report = REPORT[key];
+  if (report) return `report \`reports.${report}\` (${[cfg.reports?.[report] ?? "not set"].flat().join(", ")}) not found or not readable`;
+  return { duplication: "jscpd did not run", dependencies: "madge did not run" }[key] ?? "not collected";
+}
+
+function markdownSummary({ regressions, improvements, warnings, rows }, { cfg = {} } = {}) {
   const ICON = { regress: "❌", improve: "✅", same: "➖", warn: "⚠️", absent: "·" };
   const fmt = (v, unit) => (v == null ? "—" : unit ? `${v} ${unit}` : String(v));
   const fmtDelta = (r) => {
@@ -507,6 +531,8 @@ function markdownSummary({ regressions, improvements, warnings, rows }) {
   for (const r of rows)
     md += `| ${r.label} | ${fmt(r.base, r.unit)} | ${fmt(r.cur, r.unit)} | ${fmtDelta(r)} | ${ICON[r.status] || ""} |\n`;
 
+  for (const r of regressions.filter((x) => x.missing))
+    md += `\n> ❌ ${r.key} has a baseline but no value in this run: ${missingSource(r.key, cfg)}.\n`;
   const improved = improvements.length;
   if (improved) md += `\n_🎉 ${improved} metric${improved > 1 ? "s" : ""} improved — ratchet advances on merge._\n`;
   if (warnings.length) md += `\n> ⚠️ ${warnings.map((w) => `${w.key}: ${w.cur}`).join(", ")} (warning, not blocking)\n`;
@@ -537,8 +563,8 @@ function cmdCheck(cfg, preset, baselinePath = "baseline.json", metricsPath = "me
     process.exit(2);
   }
   const metrics = existsSync(metricsPath) ? readJSON(metricsPath) : collect(cfg, preset);
-  const result = compare(readJSON(baselinePath), metrics, compareOpts(cfg));
-  const md = markdownSummary(result);
+  const result = compare(readJSON(baselinePath), metrics, { ...compareOpts(cfg), active: activeMetrics(cfg, preset) });
+  const md = markdownSummary(result, { cfg });
   console.log(md);
   const summaryFile = cfg.summaryFile || "quality-gate-summary.md";
   writeFileSync(summaryFile, md);
@@ -584,9 +610,23 @@ function selftest() {
   assert(r.regressions.some((x) => x.key === "security.critical"), "critical vuln must block");
   assert(r.warnings.some((x) => x.key === "security.high"), "high vuln must warn, not block");
 
-  // (e) absent metric never counts as regression or improvement
-  r = compare(base, { metrics: { ...base.metrics, coverage: null } });
-  assert(!r.regressions.some((x) => x.key === "coverage"), "absent metric must not regress");
+  // (e) a metric with a baseline that comes back empty blocks and keeps its baseline
+  for (const key of ["coverage", "security", "benchmark"]) {
+    const had = { metrics: { ...base.metrics, benchmark: { a: 1 } } };
+    r = compare(had, { metrics: { ...had.metrics, [key]: null } });
+    assert(r.regressions.length === 1 && r.regressions[0].key === key, `${key}: a missing report must block`);
+    assert(r.nextBaseline[key] === had.metrics[key], `${key}: a missing report must keep the baseline`);
+    r = compare(had, { metrics: { ...had.metrics, [key]: undefined } }, { active: [key] });
+    assert(r.regressions.length === 1, `${key}: an active metric that was not collected must block`);
+    r = compare(had, { metrics: { ...had.metrics, [key]: undefined } }, { active: [] });
+    assert(r.regressions.length === 0, `${key}: a metric that is off must not block`);
+  }
+  r = compare({ metrics: {} }, { metrics: { coverage: null, security: null, benchmark: null } });
+  assert(r.regressions.length === 0, "a metric that never had a value must not block");
+  r = compare({ metrics: {} }, { metrics: { security: { critical: 0, high: 1 } } });
+  assert(r.nextBaseline.security.high === 1, "security: first counts are recorded");
+  const lost = compare(base, { metrics: { ...base.metrics, coverage: null } });
+  assert(markdownSummary(lost, { cfg: { reports: { coverage: ["a.csv", "b.csv"] } } }).includes("(a.csv, b.csv)"), "summary names the missing report");
 
   // (f) complexity rise → regression; dependencies rise → regression
   r = compare(base, { metrics: { ...base.metrics, complexity: 15 } });
