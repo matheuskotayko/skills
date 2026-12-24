@@ -159,7 +159,7 @@ Only `security` rules of severity WARNING or above count, and confidence MEDIUM 
 ]
 ```
 
-All four fields are required and `path` is exact. An entry covers every finding of that rule in that file. Once it expires the finding blocks again, even if it is old by then. The config is part of the ruler, so adding an entry needs approval (§3a).
+All four fields are required and `path` is exact. An entry covers every finding of that rule in that file. Once it expires the finding blocks again, even if it is old by then. The config is part of the ruler (§3a): add the entry in a PR of its own, merge it, then update the PR that needs it.
 
 **What to expect.** Measured with Semgrep 1.190.0, rules at `bcee624`, no rules of our own:
 
@@ -170,7 +170,7 @@ All four fields are required and `path` is exact. An entry covers every finding 
 | [OWASP Benchmark](https://github.com/OWASP-Benchmark/BenchmarkJava) 1.2, vulnerable / safe cases blocked | 68% / 39% | 88% / 42% |
 | 24 real commits of a Spring + React system | 0 blocked | 2 blocked |
 
-MEDIUM is the default because of the last row: each finding that isn't a real problem needs an exception approved by someone else. LOW catches more; use it if you can afford the reviews. The OWASP safe cases are built to fool static analysis, so ordinary code gives far fewer false positives.
+MEDIUM is the default because of the last row: each finding that isn't a real problem costs an exception in the config. LOW catches more; use it if you can afford that. The OWASP safe cases are built to fool static analysis, so ordinary code gives far fewer false positives.
 
 **What it doesn't catch:**
 - **IDOR and broken access control.** The code is valid; what's missing is a business rule ("this order belongs to this customer"). Cover it with authorization tests: user A asks for user B's resource and must get 403 or 404.
@@ -410,10 +410,10 @@ jobs:
 **Setup for `advance-baseline`** (once per repo). On a private repo, rulesets, environments and auto-merge depend on the GitHub plan; check that yours includes them.
 
 1. Create a GitHub App (Settings → Developer settings → GitHub Apps) with repository permissions **Contents: write** and **Pull requests: write**, no webhook, and install it on this repo only.
-2. Create an environment named `baseline`, limited to the `main` branch. Store the App's client ID there as the variable `BASELINE_APP_CLIENT_ID` and a generated private key as the secret `BASELINE_APP_PRIVATE_KEY`. As a plain repository secret, any branch that edits a workflow could read the key.
+2. Create an environment named `baseline`, limited to the `main` branch. Store the App's client ID there as the **variable** (not secret) `BASELINE_APP_CLIENT_ID` and a generated private key as the secret `BASELINE_APP_PRIVATE_KEY`. As a plain repository secret, any branch that edits a workflow could read the key.
 3. Turn on **Allow auto-merge** (Settings → General).
 4. Confirm `gate` is a required check on `main`, with **Require branches to be up to date before merging** on, so a baseline measured on an older `main` can't merge while the next run is still measuring. Without a required check, `--auto` merges right away with nothing verified.
-5. Set `baselineBot` in the config to the App's login (`<app-slug>[bot]`), so the guard (§3a) lets its baseline PR through.
+5. Set `baselineBot` in the config to the App's login (`<app-slug>[bot]`), so the guard (§3a) lets its baseline PR through. Do it before turning the ruleset on.
 6. Keep the App **off** the ruleset's bypass list, or its PR could skip the gate.
 
 If the ruleset requires approvals, the baseline PR waits for a person like any other. If its checks fail (a noisy metric, for example), it stays open: re-run or investigate it, never mark a check green by hand. Merging it triggers this workflow once more; `update` then finds nothing to change and no new PR is opened.
@@ -424,7 +424,20 @@ If the ruleset requires approvals, the baseline PR waits for a person like any o
 
 ## 3a. Protecting the ruler
 
-Reading the ruler from the target branch stops a PR from bringing its own. The `guard` check covers the other half: a PR that changes the ruler for the next ones needs a person's approval.
+Reading the ruler from the target branch stops a PR from bringing its own. The `guard` check covers the other half: a PR that changes the ruler for the next ones needs a person to look at it. Every other PR passes `guard` by itself, with no approval.
+
+**Pick a mode.** The only difference is whether `guard` is a required check:
+
+| | Solo (default) | Strict |
+|---|---|---|
+| `guard` in the ruleset | not required | required |
+| Ordinary PR | merge when green, you or the agent | same |
+| PR that changes the ruler | `guard` is red as a warning; **you** review and merge | blocked until someone in `rulerApprovers` approves |
+| Use it when | you work alone | there is a second person, or the agent has its own account |
+
+GitHub doesn't let anyone approve their own PR, and an agent using your account is you. So strict mode locks out a person working alone. The price of solo mode: "the agent doesn't merge with `guard` red" is an instruction, not a lock.
+
+In solo mode, change the ruler in a PR of its own, before the code that needs it: `gate` and `code-security` keep judging by the target branch, so a new exception or tolerance only counts once it is merged. Lowering `baseline.json` doesn't last: the next run on main measures again and raises it back. To accept a worse number, use `tolerances` or turn the metric off.
 
 `.github/workflows/quality-gate-guard.yml`:
 
@@ -452,15 +465,25 @@ jobs:
         run: node quality-gate.mjs guard
 ```
 
-Make `guard` a required check, next to `gate`. In the config:
+**On a public repo, allow the event first.** GitHub blocks `pull_request_target` there by default, and `guard` ends in "startup failure" and never reports. Allow it for this file only:
 
-- `rulerApprovers`: GitHub logins that may approve a ruler change. Empty means nobody can.
+```bash
+gh api -X POST repos/<owner>/<repo>/actions/policies -H "X-GitHub-Api-Version: 2026-03-10" --input - <<'JSON'
+{"name": "Allow pull_request_target in the guard only", "enforcement": "active",
+ "conditions": {"workflow_path": {"include": [".github/workflows/quality-gate-guard.yml"], "exclude": []}},
+ "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target"]}}]}
+JSON
+```
+
+In the config:
+
+- `rulerApprovers` (strict mode): GitHub logins that may approve a ruler change. Leave it empty in solo mode.
 - `protectedPaths`: more files to protect. `dir/` covers a folder, a bare name matches in any folder, a path matches exactly. List the configs that loosen a metric at the source: eslint, jest/vitest coverage, checkstyle, jacoco exclusions.
 - `baselineBot`: login of the App from §3. Its PR passes only if it changes nothing but `baseline.json` and the App itself made the push.
 
 Always protected: `baseline.json`, `qualitygate.config.json`, the gate scripts, `secret-scan.mjs`, `.semgrepignore`, `osv-scanner.toml`, `.madgerc`, `.jscpd.json`, `eslint-suppressions.json`, `CODEOWNERS` and `.github/`. A config with another name must go in `protectedPaths`.
 
-**To change the ruler on purpose:** open the PR, have someone in `rulerApprovers` approve it, then re-run `guard`, `gate` and `code-security` (all three, even one that had passed: only then do they use the new ruler). An approval doesn't start them by itself: `pull_request_review` would run the PR's version of the workflow. The approval counts only for the latest commit; a new push needs a new one. Once approved, `gate` uses the PR's ruler.
+**To change the ruler in strict mode:** open the PR, have someone in `rulerApprovers` approve it, then re-run `guard`, `gate` and `code-security` (all three, even one that had passed: only then do they use the new ruler). An approval doesn't start them by itself: `pull_request_review` would run the PR's version of the workflow. The approval counts only for the latest commit; a new push needs a new one. Once approved, `gate` uses the PR's ruler.
 
 **Monorepo:** the guard workflow reads the root config and each area's `gate` reads its own, so `rulerApprovers` and `protectedPaths` must be in all of them. `code-security` runs once, from the root, and reads `codeIgnore` from the root config. Without a root config, pass one with `--config=`.
 
@@ -472,22 +495,23 @@ Always protected: `baseline.json`, `qualitygate.config.json`, the gate scripts, 
 /qualitygate.config.json   @your-team
 ```
 
-It only blocks if the branch ruleset has **Require review from Code Owners** on. Leave `baseline.json` out: with it in, every baseline PR from the App would wait for a person, and `guard` already covers that file.
+For strict mode only. It blocks if the branch ruleset has **Require review from Code Owners** on. Leave `baseline.json` out: with it in, every baseline PR from the App would wait for a person, and `guard` already covers that file.
 
-**GitHub doesn't let anyone approve their own PR.** An agent that opens PRs with your account is you: you can't approve them. Give the agent an account of its own, or have someone else approve. An approval only proves something if the agent has no access to an approver's account.
+An approval only proves something if the agent has no access to an approver's account.
 
 ### Known ways around the gate
 
 | Attempt | What stops it |
 |---|---|
-| Lower `baseline.json`, raise `tolerances`, turn a metric off, swap the script | `--base` judges by the target branch; `guard` asks for approval |
+| Lower `baseline.json`, raise `tolerances`, turn a metric off, swap the script | `--base` judges by the target branch; `guard` turns red |
 | Make a report disappear | an active metric with a baseline and no value blocks |
 | Silence the finding instead of fixing it | `suppressions`; for code security, comments are ignored |
 | Skip the failing test | `skippedTests` |
 | Delete the test | coverage, and a warning in the summary listing the deleted files |
-| Edit the `gate` workflow in the PR | `guard` asks for approval |
+| Edit the `gate` workflow in the PR | `guard` turns red |
 
 **Still open:**
+- In solo mode, whoever has your account can merge with `guard` red.
 - The PR's code runs in the same job that measures it, so a test can write a fake report. Review test and build changes.
 - A tool config left out of `protectedPaths` (an eslint rule turned off, for example) loosens its metric.
 - Anyone with write access can post a check with a required name. In the ruleset, set GitHub Actions as the expected source; a workflow added by the PR can still use the same job name, and `guard` flags it.
@@ -565,6 +589,7 @@ gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$
 - Never suppress a finding, or skip or delete a test, to make a number better.
 - Never push without the user's confirmation.
 - Never resolve a thread opened by a person.
+- Merge only if the user asked, and only with every check green, required or not. If `guard` is red, stop and hand the PR to the user: only a person merges a ruler change.
 - Never force-merge, bypass required checks, or set a check's status by hand.
 - If a metric genuinely must move the wrong way (rare, architectural), stop and ask the human — do not decide it yourself.
 - If the fix loops without converging (~3 rounds), stop and report what's stuck.

@@ -12,7 +12,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `quality-gate`: `securityIgnore` leaves an `npm audit` advisory with no published fix out of the count, with a required reason and end date.
 - `quality-gate`, protection against a PR that changes its own ruler:
   - `collect` and `check` take `--base=<ref>` and read the config and baseline from the target branch.
-  - `guard` command and workflow: changing the baseline, config, gate or CI needs approval from someone in `rulerApprovers`.
+  - `guard` command and workflow: changing the baseline, config, gate or CI turns the check red. Working alone (default), a person merges that PR; in strict mode it blocks until someone in `rulerApprovers` approves. Other PRs need no approval.
   - `suppressions` and `skippedTests` metrics, on by default in the `full` preset, and a warning for deleted test files.
 - `quality-gate`, security of the project's own code:
   - `code` command: a new Semgrep finding blocks the PR, an old one is only listed, and an incomplete analysis blocks. Exceptions go in `codeIgnore`, with a reason and an end date.

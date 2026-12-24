@@ -39,7 +39,7 @@ Script + config: [scripts/quality-gate.mjs](scripts/quality-gate.mjs). Recipes, 
 
 A metric with no report is recorded as `null`. If it is on and had a baseline value, the gate **blocks** and names the missing report: hiding a signal is not a way through. If it had none, the first real value is recorded unjudged (see below).
 
-**The ruler is protected.** Changing the baseline, the config, the gate scripts or the CI fails the `guard` check until a listed person other than the PR author approves. Setup and known limits in [REFERENCE.md](REFERENCE.md) §3a.
+**The ruler is protected.** Changing the baseline, the config, the gate scripts or the CI turns the `guard` check red. Ordinary PRs never need an approval. Working alone (default), a red `guard` means a person reviews and merges that PR; in a team it can block until someone else approves. Setup and known limits in [REFERENCE.md](REFERENCE.md) §3a.
 
 A metric turned on for the first time enters the baseline on `update` without being judged — turning a metric on never fails the PR that does it.
 
@@ -49,7 +49,7 @@ E2E and regression tests aren't metrics — they pass or fail. They run as separ
 
 ## Babysitting
 
-After opening a PR, the agent drives it to green instead of waiting on a human: watch CI, read reviewer/gate comments, apply the fix, ask the user before each push, resolve the threads opened by bots, repeat until the gate passes and checks are green. Threads opened by people are theirs to resolve. It never touches the ruler (baseline, config, gate, CI), suppresses a finding, or skips or deletes a test to pass, and never force-merges. Full `gh` playbook in [REFERENCE.md](REFERENCE.md).
+After opening a PR, the agent drives it to green instead of waiting on a human: watch CI, read reviewer/gate comments, apply the fix, ask the user before each push, resolve the threads opened by bots, repeat until the gate passes and checks are green. Threads opened by people are theirs to resolve. It never touches the ruler (baseline, config, gate, CI), suppresses a finding, or skips or deletes a test to pass, and never force-merges. If the user asks it to merge, it merges only with **every** check green; a red `guard` goes to the user. Full `gh` playbook in [REFERENCE.md](REFERENCE.md).
 
 ## Setup
 
