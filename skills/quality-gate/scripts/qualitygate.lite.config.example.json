@@ -5,6 +5,7 @@
   "includeExt": [".js", ".jsx", ".ts", ".tsx", ".java", ".py", ".rb"],
   "exclude": ["node_modules", ".git", "dist", "build", "target", "coverage"],
   "securityIgnore": [],
+  "codeIgnore": [],
   "rulerApprovers": [],
   "protectedPaths": [],
   "baselineBot": "",

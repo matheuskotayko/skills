@@ -1,6 +1,6 @@
 ---
 name: quality-gate
-description: Set up a ratchet-style quality gate where a PR may add code but may never regress any metric (coverage, duplication, lint, large files, vulnerabilities), plus an AI babysitting loop that drives the PR to green. Use when the user wants a quality gate, a metrics baseline, a ratchet/no-regression CI check, to stop coverage or duplication getting worse, or to babysit PRs to passing.
+description: Set up a ratchet-style quality gate where a PR may add code but may never regress any metric (coverage, duplication, lint, large files, vulnerabilities, code security), plus an AI babysitting loop that drives the PR to green. Use when the user wants a quality gate, a metrics baseline, a ratchet/no-regression CI check, to stop coverage or duplication getting worse, or to babysit PRs to passing.
 ---
 
 # Quality Gate
@@ -34,6 +34,8 @@ Script + config: [scripts/quality-gate.mjs](scripts/quality-gate.mjs). Recipes, 
 | Benchmark (per named bench) | slows beyond the tolerance band | yes |
 | Vulnerabilities (`npm audit`) | any `critical` (or `high` with `securityBlockLevel: "high"`) | critical blocks, high warns by default |
 | Vulnerabilities, any stack (`osv-gate`, pass/fail outside the ratchet) | any CVSS ≥ 7 or unscored | yes |
+| Security of the code itself (Semgrep, pass/fail outside the ratchet) | new finding, WARNING+ severity and MEDIUM+ confidence | yes |
+| Secrets (`secret-scan`, pass/fail) | any | yes |
 
 A metric with no report is recorded as `null`. If it is on and had a baseline value, the gate **blocks** and names the missing report: hiding a signal is not a way through. If it had none, the first real value is recorded unjudged (see below).
 

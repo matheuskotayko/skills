@@ -14,6 +14,9 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
   - `collect` and `check` take `--base=<ref>` and read the config and baseline from the target branch.
   - `guard` command and workflow: changing the baseline, config, gate or CI needs approval from someone in `rulerApprovers`.
   - `suppressions` and `skippedTests` metrics, on by default in the `full` preset, and a warning for deleted test files.
+- `quality-gate`, security of the project's own code:
+  - `code` command: a new Semgrep finding blocks the PR, an old one is only listed, and an incomplete analysis blocks. Exceptions go in `codeIgnore`, with a reason and an end date.
+  - CI recipe with pinned Semgrep and rules, and with `secret-scan`.
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
 
 ### Changed
