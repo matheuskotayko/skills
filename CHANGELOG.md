@@ -11,6 +11,14 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `project-readme` skill: professional README for any project, with the `readme-facts.mjs` fact collector.
 - `quality-gate`: `securityIgnore` leaves an `npm audit` advisory with no published fix out of the count, with a required reason and end date.
 
+### Changed
+- `quality-gate`:
+  - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
+
+### Fixed
+- `quality-gate`:
+  - `update` leaves `baseline.json` untouched when no metric changed.
+
 ## [1.0.0] - 2026-11-11
 
 First tagged release. Everything below is included.

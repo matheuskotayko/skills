@@ -204,55 +204,68 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh pr comment "${{ github.event.pull_request.number }}" --body-file quality-gate-summary.md
 
-  # Protected main rejects a direct push from github-actions, so the baseline advances through
-  # its own PR, merged immediately. Needs "Allow GitHub Actions to create and approve pull
-  # requests" (Settings → Actions → General).
+  # Protected main rejects a direct push, so the baseline advances through its own PR. It is opened
+  # with a GitHub App token because a PR opened with GITHUB_TOKEN triggers no workflow: this way the
+  # required checks really run on it, and auto-merge waits for them. Setup below.
   advance-baseline:
     needs: gate
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      statuses: write
+    environment: baseline    # holds the App key; restrict it to main
+    permissions: {}          # everything goes through the App token
+    concurrency:
+      group: advance-baseline
+      cancel-in-progress: false
     steps:
-      # Current main, not this run's commit: with two quick merges the first run has already
-      # merged its baseline PR, and branching from the old commit opens this one in conflict.
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BASELINE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BASELINE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # Current main, not this run's commit: the baseline may have advanced since this run started.
+      # The App token is what makes the push below trigger the checks.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: main }
+        with: { ref: main, token: "${{ steps.app.outputs.token }}" }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 22 }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: metrics }
       - run: node quality-gate.mjs update
-      - env: { GH_TOKEN: "${{ github.token }}" }
+      - env: { GH_TOKEN: "${{ steps.app.outputs.token }}" }
         run: |
+          branch=ci/baseline
+          # A baseline PR still open was measured on an older main: merging it could demand a value
+          # main no longer has and block every PR. Deleting its branch closes it. Do this before the
+          # diff check, so it also happens when there is nothing new to advance.
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git push origin --delete "$branch"
+          fi
           git diff --quiet -- baseline.json && { echo "baseline unchanged"; exit 0; }
-          # run_attempt: a re-run keeps run_id; without it the push hits the previous attempt's branch
-          branch="ci/baseline-${{ github.run_id }}-${{ github.run_attempt }}"
           git config user.name github-actions
           git config user.email github-actions@github.com
           git switch -c "$branch"
-          git commit -am "chore(quality-gate): advance baseline"
+          git commit -m "chore(quality-gate): advance baseline" -- baseline.json
           git push origin "$branch"
-          # A PR opened with GITHUB_TOKEN triggers no workflow, so required checks would never
-          # report and the merge would hang. The commit only holds the baseline the gate just
-          # measured on main, so mark the required checks green here — one per required check
-          # name (in a monorepo: each area's gate, plus any other required job such as e2e).
-          for check in gate; do
-            gh api "repos/${{ github.repository }}/statuses/$(git rev-parse HEAD)" \
-              -f state=success -f context="$check" -f description="baseline measured by the gate"
-          done
           gh pr create --base main --head "$branch" --title "chore(quality-gate): advance baseline" \
             --body "Baseline advanced by run ${{ github.run_id }}."
-          gh pr merge "$branch" --squash --delete-branch
+          gh pr merge "$branch" --squash --auto
 ```
 
-`check` on the PR compares against the committed `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate` a **required status check** in the branch ruleset so the block is enforced — the `changes` job and the status step above exist so that requirement never deadlocks a docs-only PR or the baseline PR.
+`check` on the PR compares against the committed `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate` a **required status check** in the branch ruleset so the block is enforced; the `changes` job exists so that requirement never deadlocks a docs-only PR.
 
-**Only mark green what the baseline commit can't break.** The baseline PR changes nothing but `baseline.json`, so a status for each required check is honest there. List each required check in the loop by name; never post a blanket success, and never reuse this trick on a PR that touches code.
+**Setup for `advance-baseline`** (once per repo). On a private repo, rulesets, environments and auto-merge depend on the GitHub plan; check that yours includes them.
 
-**Monorepo:** one config + `baseline.json` per area (`frontend/qualitygate.config.json`…), one gate job per area, each uploading its own metrics artifact; `advance-baseline` needs all of them, runs `update` per area and commits every baseline in one PR.
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps) with repository permissions **Contents: write** and **Pull requests: write**, no webhook, and install it on this repo only.
+2. Create an environment named `baseline`, limited to the `main` branch. Store the App's client ID there as the variable `BASELINE_APP_CLIENT_ID` and a generated private key as the secret `BASELINE_APP_PRIVATE_KEY`. As a plain repository secret, any branch that edits a workflow could read the key.
+3. Turn on **Allow auto-merge** (Settings → General).
+4. Confirm `gate` is a required check on `main`, with **Require branches to be up to date before merging** on, so a baseline measured on an older `main` can't merge while the next run is still measuring. Without a required check, `--auto` merges right away with nothing verified.
+5. Keep the App **off** the ruleset's bypass list, or its PR could skip the gate.
+
+If the ruleset requires approvals, the baseline PR waits for a person like any other. If its checks fail (a noisy metric, for example), it stays open: re-run or investigate it, never mark a check green by hand. Merging it triggers this workflow once more; `update` then finds nothing to change and no new PR is opened.
+
+**Monorepo:** one config + `baseline.json` per area (`frontend/qualitygate.config.json`…), one gate job per area (each a required check), each uploading its own metrics artifact; `advance-baseline` needs all of them, runs `update` per area and commits every baseline in one PR.
 
 ---
 

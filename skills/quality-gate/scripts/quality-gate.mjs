@@ -15,9 +15,11 @@
 //
 // Config: qualitygate.config.json (see qualitygate.config.example.json).
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, relative } from "node:path";
+import { tmpdir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 
 // --- metric directions -------------------------------------------------------
 // higher_is_better: regresses when it DROPS. otherwise: regresses when it RISES.
@@ -530,6 +532,12 @@ function cmdUpdate(cfg, preset, baselinePath = "baseline.json", metricsPath = "m
     ? readJSON(baselinePath)
     : { metrics: {} };
   const { nextBaseline } = compare(base, metrics, compareOpts(cfg));
+  // Leave the file alone when nothing moved: a new updatedAt alone would open a baseline PR, whose
+  // merge runs this again, forever.
+  if (isDeepStrictEqual(nextBaseline, base.metrics)) {
+    console.log(`baseline unchanged: ${baselinePath}`);
+    return;
+  }
   writeJSON(baselinePath, { updatedAt: new Date().toISOString(), metrics: nextBaseline });
   console.log(`ratchet advanced → ${baselinePath}`);
 }
@@ -712,6 +720,24 @@ function selftest() {
   assert(!active({ ...entry, until: "30/06/2026" }), "securityIgnore: until must be YYYY-MM-DD");
   assert(!active({ ...entry, reason: "" }), "securityIgnore: reason is required");
   assert(!active({ ...entry, advisory: "" }), "securityIgnore: advisory is required");
+
+  // (l7) an update with nothing new leaves the baseline file untouched
+  const dir = mkdtempSync(join(tmpdir(), "quality-gate-"));
+  const [bp, mp] = [join(dir, "baseline.json"), join(dir, "metrics.json")];
+  writeJSON(bp, { updatedAt: "old", metrics: { coverage: 80 } });
+  writeJSON(mp, { metrics: { coverage: 80 } });
+  cmdUpdate({}, undefined, bp, mp);
+  assert(readJSON(bp).updatedAt === "old", "update: no change must not rewrite the baseline");
+  writeJSON(mp, { metrics: { coverage: 81 } });
+  cmdUpdate({}, undefined, bp, mp);
+  assert(readJSON(bp).metrics.coverage === 81, "update: an improvement is written");
+  const mixed = { coverage: 81, mutation: null, dependencies: null, security: { critical: 0, high: 2 }, benchmark: { a: 1.2 } };
+  writeJSON(mp, { metrics: mixed });
+  cmdUpdate({}, undefined, bp, mp);
+  writeJSON(bp, { ...readJSON(bp), updatedAt: "old" });
+  cmdUpdate({}, undefined, bp, mp);
+  assert(readJSON(bp).updatedAt === "old", "update: null, security and benchmark metrics also settle");
+  rmSync(dir, { recursive: true });
 
   console.log("selftest OK");
 }
