@@ -678,8 +678,9 @@ export function judgeGuard({ pr, sender, files, reviews, cfg = {} }) {
   const approver = (cfg.rulerApprovers || []).find((who) =>
     who !== pr.user.login && verdict[who]?.state === "APPROVED" && verdict[who].commit_id === pr.head.sha);
   if (approver) return { ok: true, approved: true, reason: `ruler change approved by ${approver}` };
-  const who = (cfg.rulerApprovers || []).filter((x) => x !== pr.user.login).join(", ") || "nobody (set rulerApprovers)";
-  return { ok: false, reason: `changes the ruler (${touched.join(", ")}) without approval of the latest commit. Can approve: ${who}` };
+  const others = (cfg.rulerApprovers || []).filter((x) => x !== pr.user.login).join(", ");
+  const next = others ? `Can approve: ${others}` : "No one else is in rulerApprovers: a person has to review it and merge by hand";
+  return { ok: false, reason: `changes the ruler (${touched.join(", ")}) without approval of the latest commit. ${next}` };
 }
 
 function cmdGuard(cfg) {
@@ -963,6 +964,7 @@ function selftest() {
   assert(!guard(change, [review("ana", "APPROVED"), review("ana", "CHANGES_REQUESTED")]), "guard: the latest verdict wins");
   assert(!guard(change, [review("rui", "APPROVED")]), "guard: the author can't approve");
   assert(!guard(change, [review("bob", "APPROVED")]), "guard: only listed people can approve");
+  assert(judgeGuard({ pr: { user: { login: "rui" }, head: {}, changed_files: 1 }, sender: "rui", files: [{ filename: "baseline.json" }], reviews: [], cfg: { rulerApprovers: ["rui"] } }).reason.includes("merge by hand"), "guard: working alone, says a person has to merge");
   assert(guard(change, [], "gate[bot]"), "guard: the App's baseline PR passes");
   assert(!guard(change, [], "gate[bot]", "rui"), "guard: someone else's push to the App's PR blocks");
   assert(!guard(["baseline.json", "src/a.ts"], [], "gate[bot]"), "guard: the App may only change the baseline");
