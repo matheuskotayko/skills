@@ -21,7 +21,7 @@
 //
 // Config: qualitygate.config.json (see qualitygate.config.example.json).
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdtempSync, mkdirSync, rmSync, appendFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { basename, join, relative } from "node:path";
 import { tmpdir } from "node:os";
@@ -89,13 +89,16 @@ function loadConfig(path = "qualitygate.config.json", base) {
   return cfg;
 }
 
+// cfg.root is a folder or a list of them (a package that lives outside the app's own folder).
+const roots = (cfg) => [cfg.root || "."].flat();
+
 // Text of every source file under cfg.root, honoring exclude names and includeExt.
 function* sourceFiles(cfg) {
-  const root = cfg.root || ".";
   const exclude = (cfg.exclude || ["node_modules", ".git", "dist", "build", "target", "coverage"]);
   const include = cfg.includeExt || [".js", ".jsx", ".ts", ".tsx", ".java", ".py", ".rb"];
-  if (!existsSync(root)) {
-    console.error(`config.root does not exist: ${root}`);
+  const absent = roots(cfg).find((r) => !existsSync(r));
+  if (absent) {
+    console.error(`config.root does not exist: ${absent}`);
     process.exit(2);
   }
   const walk = function* (dir) {
@@ -106,7 +109,7 @@ function* sourceFiles(cfg) {
       else if (include.some((e) => name.endsWith(e))) yield readFileSync(full, "utf8");
     }
   };
-  yield* walk(root);
+  for (const root of roots(cfg)) yield* walk(root);
 }
 
 // Count files whose line count exceeds cfg.maxFileLines.
@@ -139,14 +142,13 @@ function sumSources(cfg, count) {
 // a .md would move the code-duplication metric. jscpd format names are not extensions
 // (.ts is "typescript"), so the key is explicit instead of derived from includeExt.
 function collectDuplication(cfg) {
-  const root = cfg.root || ".";
   const ignore = (cfg.duplicationIgnore || []).join(",");
   const formats = (cfg.duplicationFormats || []).join(",");
   try {
     execFileSync(
       "npx",
       [
-        "--yes", "jscpd@5.2.1", root, "--silent", "--reporters", "json", "--output", ".jscpd",
+        "--yes", "jscpd@5.2.1", ...roots(cfg), "--silent", "--reporters", "json", "--output", ".jscpd",
         ...(ignore ? ["--ignore", ignore] : []),
         ...(formats ? ["--format", formats] : []),
       ],
@@ -267,13 +269,23 @@ function collectComplexity(cfg) {
   return sumLintReports(cfg, (raw, ext) => countComplexity(raw, ext, cfg.complexityRule || "complexity"));
 }
 
+// madge exits 1 when it finds a cycle, with the result on stdout. Taking that as a failure would
+// turn every cycle into "metric absent". Without any output it really did fail.
+function stdoutOf(cmd, args) {
+  try {
+    return execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  } catch (err) {
+    if (!err.stdout) throw err;
+    return err.stdout;
+  }
+}
+
 // dependencies: number of circular dependency cycles, via madge (JS/TS). madge only reads .js by
 // default — a TS project needs a .madgerc next to the config ({"fileExtensions": ["ts","tsx"]}),
 // otherwise it reports 0 cycles without complaining.
 function collectDependencies(cfg) {
-  const root = cfg.root || ".";
   try {
-    const out = execFileSync("npx", ["--yes", "madge@8.0.0", "--circular", "--json", root], { encoding: "utf8" });
+    const out = stdoutOf("npx", ["--yes", "madge@8.0.0", "--circular", "--json", ...roots(cfg)]);
     const cycles = JSON.parse(out);
     return Array.isArray(cycles) ? cycles.length : Object.keys(cycles).length;
   } catch {
@@ -997,6 +1009,19 @@ function selftest() {
   assert(judge({ ...rep(), errors: [{ level: "warn", type: ["PartialParsing", []] }] }, rep()) === "0/0/0", "code: a partial parse doesn't block");
   assert(judge({ ...rep(), paths: { scanned: [] } }, rep()) === "0/0/1", "code: nothing analyzed blocks");
   assert(judge(rep(), rep(), { changed: ["src/B.java"] }) === "0/0/1", "code: a changed file left out blocks");
+
+  // (l11) a tool that exits 1 but printed its result was read; one that printed nothing failed
+  assert(stdoutOf("node", ["-e", "console.log('[1]'); process.exitCode = 1"]).trim() === "[1]", "stdout is read despite the exit code");
+  let failed = false;
+  try { stdoutOf("node", ["-e", "process.exit(1)"]); } catch { failed = true; }
+  assert(failed, "no output is a failure");
+
+  // (l12) root accepts one folder or a list
+  const tree = mkdtempSync(join(tmpdir(), "quality-gate-"));
+  for (const d of ["a", "b"]) { mkdirSync(join(tree, d)); writeFileSync(join(tree, d, "x.js"), "it.skip('x');\n"); }
+  assert(sumSources({ root: join(tree, "a") }, countSkippedTests) === 1, "root: one folder");
+  assert(sumSources({ root: [join(tree, "a"), join(tree, "b")] }, countSkippedTests) === 2, "root: every folder in the list is measured");
+  rmSync(tree, { recursive: true });
 
   // (l7) an update with nothing new leaves the baseline file untouched
   const dir = mkdtempSync(join(tmpdir(), "quality-gate-"));
