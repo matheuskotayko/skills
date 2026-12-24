@@ -4,7 +4,7 @@
   "complexityRule": "complexity",
   "benchmarkTolerance": 10,
   "benchmarkUnit": "ms",
-  "metrics": ["coverage", "duplication", "lint", "largeFiles", "complexity", "dependencies", "mutation", "benchmark", "security"],
+  "metrics": ["coverage", "duplication", "lint", "largeFiles", "complexity", "dependencies", "mutation", "benchmark", "suppressions", "skippedTests", "security"],
   "includeExt": [".js", ".jsx", ".ts", ".tsx", ".java", ".py", ".rb"],
   "exclude": ["node_modules", ".git", "dist", "build", "target", "coverage"],
   "securityIgnore": [],

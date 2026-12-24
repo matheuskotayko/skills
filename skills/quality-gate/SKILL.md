@@ -29,6 +29,8 @@ Script + config: [scripts/quality-gate.mjs](scripts/quality-gate.mjs). Recipes, 
 | Cyclomatic complexity (functions over limit) | count rises | yes |
 | Circular dependencies | count rises | yes |
 | Mutation score (killed mutants %) | drops | yes |
+| Suppressions (`eslint-disable`, `@ts-ignore`, `@SuppressWarnings`…) | count rises | yes |
+| Skipped tests (`it.skip`, `.only`, `@Disabled`…) | count rises | yes |
 | Benchmark (per named bench) | slows beyond the tolerance band | yes |
 | Vulnerabilities (`npm audit`) | any `critical` (or `high` with `securityBlockLevel: "high"`) | critical blocks, high warns by default |
 | Vulnerabilities, any stack (`osv-gate`, pass/fail outside the ratchet) | any CVSS ≥ 7 or unscored | yes |
@@ -56,4 +58,4 @@ node quality-gate.mjs collect --preset=lite   # the five fundamentals
 node quality-gate.mjs collect --preset=full   # everything (default)
 ```
 
-`lite` = coverage, duplication, lint, large files, vulnerabilities — adoptable with no extra tooling. `full` adds complexity, dependencies, mutation, and benchmarks. Start lite on a legacy project and graduate; the `baseline.json` carries over. Mutation and benchmarks are slow — give them their own CI job and add them last. An explicit `metrics` list in the config always overrides the preset.
+`lite` = coverage, duplication, lint, large files, vulnerabilities — adoptable with no extra tooling. `full` adds complexity, dependencies, mutation, benchmarks, suppressions, and skipped tests. Start lite on a legacy project and graduate; the `baseline.json` carries over. Mutation and benchmarks are slow — give them their own CI job and add them last. An explicit `metrics` list in the config always overrides the preset.

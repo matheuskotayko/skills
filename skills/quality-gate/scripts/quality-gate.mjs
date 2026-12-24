@@ -32,6 +32,8 @@ const DIRECTION = {
   complexity: "lower_is_better",   // functions over the cyclomatic limit
   dependencies: "lower_is_better", // circular dependency count
   mutation: "higher_is_better",    // mutation score % (killed mutants)
+  suppressions: "lower_is_better", // comments/annotations that silence a tool
+  skippedTests: "lower_is_better", // tests that exist but don't run
 };
 
 // --- presets -----------------------------------------------------------------
@@ -58,31 +60,46 @@ function loadConfig(path = "qualitygate.config.json") {
   return readJSON(path);
 }
 
-// Count files whose line count exceeds cfg.maxFileLines, honoring include/exclude globs.
-function countLargeFiles(cfg) {
+// Text of every source file under cfg.root, honoring exclude names and includeExt.
+function* sourceFiles(cfg) {
   const root = cfg.root || ".";
-  const max = cfg.maxFileLines || 300;
   const exclude = (cfg.exclude || ["node_modules", ".git", "dist", "build", "target", "coverage"]);
   const include = cfg.includeExt || [".js", ".jsx", ".ts", ".tsx", ".java", ".py", ".rb"];
   if (!existsSync(root)) {
     console.error(`config.root does not exist: ${root}`);
     process.exit(2);
   }
-  let count = 0;
-  const walk = (dir) => {
+  const walk = function* (dir) {
     for (const name of readdirSync(dir)) {
       if (exclude.includes(name)) continue;
       const full = join(dir, name);
-      const st = statSync(full);
-      if (st.isDirectory()) walk(full);
-      else if (include.some((e) => name.endsWith(e))) {
-        const lines = readFileSync(full, "utf8").split("\n").length;
-        if (lines > max) count++;
-      }
+      if (statSync(full).isDirectory()) yield* walk(full);
+      else if (include.some((e) => name.endsWith(e))) yield readFileSync(full, "utf8");
     }
   };
-  walk(root);
+  yield* walk(root);
+}
+
+// Count files whose line count exceeds cfg.maxFileLines.
+function countLargeFiles(cfg) {
+  const max = cfg.maxFileLines || 300;
+  let count = 0;
+  for (const text of sourceFiles(cfg)) if (text.split("\n").length > max) count++;
   return count;
+}
+
+// Silencing a tool lowers `lint` or hides a finding without fixing it, so each one is counted.
+// ponytail: plain text match, so a mention inside a string counts too. Harmless for a ratchet.
+const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosemgrep\b|\b(?:istanbul|c8|v8) ignore\b/g;
+// `.only` is here because it skips every other test in the file.
+const SKIPPED_TEST = /\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|skipIf|only|todo|fixme)\b|\bx(?:it|test|describe)\s*\(|@(?:Disabled|Ignore)\b|\bpytest\.mark\.skip|\bunittest\.skip/g;
+export const countSuppressions = (text) => (text.match(SUPPRESSION) || []).length;
+export const countSkippedTests = (text) => (text.match(SKIPPED_TEST) || []).length;
+
+function sumSources(cfg, count) {
+  let total = 0;
+  for (const text of sourceFiles(cfg)) total += count(text);
+  return total;
 }
 
 // Run jscpd and read its json report for the duplication percentage.
@@ -363,6 +380,8 @@ function collect(cfg, preset) {
   if (active.includes("duplication")) metrics.duplication = collectDuplication(cfg);
   if (active.includes("lint")) metrics.lint = collectLint(cfg, active.includes("complexity"));
   if (active.includes("largeFiles")) metrics.largeFiles = countLargeFiles(cfg);
+  if (active.includes("suppressions")) metrics.suppressions = sumSources(cfg, countSuppressions);
+  if (active.includes("skippedTests")) metrics.skippedTests = sumSources(cfg, countSkippedTests);
   if (active.includes("complexity")) metrics.complexity = collectComplexity(cfg);
   if (active.includes("dependencies")) metrics.dependencies = collectDependencies(cfg);
   if (active.includes("mutation")) metrics.mutation = collectMutation(cfg);
@@ -720,6 +739,13 @@ function selftest() {
   assert(!active({ ...entry, until: "30/06/2026" }), "securityIgnore: until must be YYYY-MM-DD");
   assert(!active({ ...entry, reason: "" }), "securityIgnore: reason is required");
   assert(!active({ ...entry, advisory: "" }), "securityIgnore: advisory is required");
+
+  // (l8) signals of working around the gate
+  assert(countSuppressions("// eslint-disable-next-line x\n// @ts-ignore\n@SuppressWarnings(\"all\")\nx = 1  # noqa: E501") === 4, "suppressions are counted");
+  assert(countSuppressions('/* eslint no-var: "off" */\n/* jscpd:ignore-start */') === 2, "inline rule config and ignored blocks are counted");
+  assert(countSuppressions("const disabled = eslint;") === 0, "ordinary code is not a suppression");
+  assert(countSkippedTests("it.skip('a'); test.concurrent.only('b'); xit('c'); @Disabled\nvoid d() {}") === 4, "skipped tests are counted");
+  assert(countSkippedTests("list.stream().skip(1); exit(0); it('runs')") === 0, "ordinary code is not a skipped test");
 
   // (l7) an update with nothing new leaves the baseline file untouched
   const dir = mkdtempSync(join(tmpdir(), "quality-gate-"));

@@ -19,6 +19,8 @@ The ratchet method is stack-agnostic — the comparator only reads numbers. What
     "complexity": 12,
     "dependencies": 3,
     "mutation": 60,
+    "suppressions": 14,
+    "skippedTests": 2,
     "benchmark": { "parseInvoice": 1.2, "renderTable": 45 },
     "security": { "critical": 0, "high": 0 }
   }
@@ -27,13 +29,13 @@ The ratchet method is stack-agnostic — the comparator only reads numbers. What
 
 Directions are fixed in the script, not the file: `coverage` and `mutation` higher-is-better; `duplication`, `lint`, `largeFiles`, `complexity`, `dependencies` lower-is-better; `security.critical` blocks, `security.high` warns; `benchmark` is per-named-bench, lower-is-better (time per op) within a tolerance band. `complexity` is the count of functions over the cyclomatic limit; `dependencies` is the count of circular dependency cycles; `mutation` is the mutation score % (killed / valid mutants). A metric set to `null` (no report found) is skipped — never a regression, never an improvement.
 
-**Lite or full.** One engine; how much runs is a choice. `--preset=lite` enables the five fundamentals (coverage, duplication, lint, largeFiles, security); `--preset=full` (the default) adds complexity, dependencies, and mutation. `qualitygate.lite.config.example.json` is the same lite set as a committed config. Resolution order: an explicit `metrics` list in the config > `--preset` > full. Start lite on a legacy project, graduate as it matures — mutation last (slow, and only meaningful with a solid suite).
+**Lite or full.** One engine; how much runs is a choice. `--preset=lite` enables the five fundamentals (coverage, duplication, lint, largeFiles, security); `--preset=full` (the default) adds complexity, dependencies, mutation, suppressions, skippedTests, and benchmark. `qualitygate.lite.config.example.json` is the same lite set as a committed config. Resolution order: an explicit `metrics` list in the config > `--preset` > full. Start lite on a legacy project, graduate as it matures — mutation last (slow, and only meaningful with a solid suite).
 
 ---
 
 ## 2. Collection per stack
 
-The script collects `duplication` (jscpd), `largeFiles` (line count), and `dependencies` (madge) itself. For `coverage`, `lint`, `complexity`, `mutation`, and `security` it reads a report file whose path you set in `reports.*`. Generate those reports before running `collect`.
+The script collects `duplication` (jscpd), `largeFiles` (line count), `suppressions` and `skippedTests` (text search), and `dependencies` (madge) itself. For `coverage`, `lint`, `complexity`, `mutation`, and `security` it reads a report file whose path you set in `reports.*`. Generate those reports before running `collect`.
 
 `reports.coverage` and `reports.lint` also accept a **list of paths** — one report per module in a multi-module build (Maven modules, monorepo packages). Missing files are skipped; jacoco CSVs are summed by instruction count and jest summaries by covered/total lines, so a big module weighs more than a small one (don't mix formats in one list); lint counts are summed.
 
@@ -50,6 +52,8 @@ The script collects `duplication` (jscpd), `largeFiles` (line count), and `depen
 Because CI timing is noisy, benchmark is judged by **percent change against a tolerance band** (`benchmarkTolerance`, default `10`) — not exactly like the other metrics. The band is symmetric: a change inside it is treated as noise in **both** directions, so an in-band speedup does not advance the baseline. That asymmetry matters — ratcheting to a lucky-fast run would make every ordinary run afterwards read as a regression and the gate would eat itself. A benchmark with no baseline entry is adopted on `update`, never failed. Run it in its **own CI job** (like mutation) so it isn't competing for CPU with the rest of the pipeline; a self-hosted/pinned runner can take the tolerance down to ~3%.
 
 `mutation` reads a mutation-testing report set in `reports.mutation`: a stryker `.json` (score = killed+timeout / killed+timeout+survived+nocoverage) or a pitest `.xml` (score = detected / total). **Run it in its own slow CI job**, not on every push — mutation reruns the suite once per mutant. Add it only when the suite is strong; a high score over weak tests is noise.
+
+`suppressions` counts comments and annotations that silence a tool (eslint, oxlint, biome, TypeScript, Java `@SuppressWarnings`, NOSONAR, PMD, Checkstyle, noqa, mypy, pylint, rubocop, semgrep, coverage ignores). `skippedTests` counts tests that exist but don't run (`.skip`, `.only`, `.todo`, `xit`, `@Disabled`, `@Ignore`, `pytest.mark.skip`). Both search the text of the `includeExt` files outside `exclude`, so a mention inside a string counts too; that is a constant offset, not a problem for a ratchet.
 
 ### Node
 
