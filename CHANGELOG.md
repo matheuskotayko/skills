@@ -32,6 +32,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `quality-gate`:
   - `update` leaves `baseline.json` untouched when no metric changed.
   - `oxlint-report.mjs` fails when oxlint can't run, instead of reporting 0 violations.
+  - `dependencies` counts circular dependencies. Before, finding a cycle made madge exit 1 and the metric was dropped, so the gate never saw one.
 - `secret-scan`: the script no longer reports its own test strings when copied into a project, and no longer skips files with accents in the name.
 
 ## [1.0.0] - 2026-11-11

@@ -269,12 +269,23 @@ function collectComplexity(cfg) {
   return sumLintReports(cfg, (raw, ext) => countComplexity(raw, ext, cfg.complexityRule || "complexity"));
 }
 
+// madge exits 1 when it finds a cycle, with the result on stdout. Taking that as a failure would
+// turn every cycle into "metric absent". Without any output it really did fail.
+function stdoutOf(cmd, args) {
+  try {
+    return execFileSync(cmd, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  } catch (err) {
+    if (!err.stdout) throw err;
+    return err.stdout;
+  }
+}
+
 // dependencies: number of circular dependency cycles, via madge (JS/TS). madge only reads .js by
 // default — a TS project needs a .madgerc next to the config ({"fileExtensions": ["ts","tsx"]}),
 // otherwise it reports 0 cycles without complaining.
 function collectDependencies(cfg) {
   try {
-    const out = execFileSync("npx", ["--yes", "madge@8.0.0", "--circular", "--json", ...roots(cfg)], { encoding: "utf8" });
+    const out = stdoutOf("npx", ["--yes", "madge@8.0.0", "--circular", "--json", ...roots(cfg)]);
     const cycles = JSON.parse(out);
     return Array.isArray(cycles) ? cycles.length : Object.keys(cycles).length;
   } catch {
@@ -998,6 +1009,12 @@ function selftest() {
   assert(judge({ ...rep(), errors: [{ level: "warn", type: ["PartialParsing", []] }] }, rep()) === "0/0/0", "code: a partial parse doesn't block");
   assert(judge({ ...rep(), paths: { scanned: [] } }, rep()) === "0/0/1", "code: nothing analyzed blocks");
   assert(judge(rep(), rep(), { changed: ["src/B.java"] }) === "0/0/1", "code: a changed file left out blocks");
+
+  // (l11) a tool that exits 1 but printed its result was read; one that printed nothing failed
+  assert(stdoutOf("node", ["-e", "console.log('[1]'); process.exitCode = 1"]).trim() === "[1]", "stdout is read despite the exit code");
+  let failed = false;
+  try { stdoutOf("node", ["-e", "process.exit(1)"]); } catch { failed = true; }
+  assert(failed, "no output is a failure");
 
   // (l12) root accepts one folder or a list
   const tree = mkdtempSync(join(tmpdir(), "quality-gate-"));
