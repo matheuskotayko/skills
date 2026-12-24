@@ -15,7 +15,8 @@ skills/<name>/
 ```
 
 Flat repo, one skill per directory. No monorepo packages, no nested `AGENTS.md` needed.
-Repo tooling lives in `scripts/` (`lint-skills.mjs`) and CI in `.github/workflows/ci.yml`.
+Repo tooling lives in `scripts/` (`lint-skills.mjs`, and `gate-bypass-test.mjs`, which tries to get
+a regression past `quality-gate`) and CI in `.github/workflows/ci.yml`.
 
 To release, move the `Unreleased` entries in `CHANGELOG.md` under a new SemVer heading, then tag it
 (`git tag -a vX.Y.Z`) and publish it (`gh release create`). A rename or removal of a skill is a
