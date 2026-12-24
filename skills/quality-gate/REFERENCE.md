@@ -39,11 +39,11 @@ The script collects `duplication` (jscpd), `largeFiles` (line count), and `depen
 
 `complexity` reuses the **lint report** — turn the cyclomatic rule on so violations land there. In eslint: `"complexity": ["warn", 10]` in your config (the script counts messages whose `ruleId` matches `complexityRule`, default `"complexity"`). In checkstyle: the `CyclomaticComplexity` module (the script counts `<error>` whose `source` mentions `Cyclomatic`). When `complexity` is active, those violations are **not** also counted by `lint` — otherwise one complex function would regress two metrics, and turning the rule on would regress lint by the whole backlog.
 
-`duplication` runs jscpd over every format it knows (markdown, json, xml…), so editing docs would move the code-duplication number. Restrict it with `duplicationFormats` (jscpd format names, e.g. `["typescript", "java"]` — not extensions) and exclude paths with `duplicationIgnore` (globs; jscpd ignores `exclude` and `.jscpdignore` here). `dependencies` uses madge, which only reads `.js` by default: a TS project needs a `.madgerc` with `{"fileExtensions": ["ts", "tsx"]}`, or it reports 0 cycles silently. jscpd and madge are pinned to a major version so a release can't shift the baseline under you.
+`duplication` runs jscpd over every format it knows (markdown, json, xml…), so editing docs would move the code-duplication number. Restrict it with `duplicationFormats` (jscpd format names, e.g. `["typescript", "java"]` — not extensions) and exclude paths with `duplicationIgnore` (globs; jscpd ignores `exclude` and `.jscpdignore` here). `dependencies` uses madge, which only reads `.js` by default: a TS project needs a `.madgerc` with `{"fileExtensions": ["ts", "tsx"]}`, or it reports 0 cycles silently. jscpd, madge and oxlint are pinned to an exact version so a release can't shift the baseline under you.
 
 `tolerances` (e.g. `{"duplication": 0.3, "coverage": 0.15}`) gives percentage metrics an **absolute-point** noise band: a change inside it is neither a regression nor an improvement, so the baseline still only advances on genuine improvement. Leave it unset for exact comparison.
 
-`dependencies` runs `npx madge --circular --json <root>` and counts the cycles — JS/TS only; it degrades to `null` elsewhere.
+`dependencies` runs madge (`--circular --json <root>`) and counts the cycles — JS/TS only; it degrades to `null` elsewhere.
 
 `benchmark` reads a bench report set in `reports.benchmark` and tracks **each named benchmark separately** (a single total would hide which one regressed and would shift whenever a bench is added). It understands JMH (`-rf json`), `vitest bench --outputJson`, tinybench results, and a plain `{"name": number}` object. Values are **time per op, lower is better**; if your tool reports throughput (ops/sec), set `"benchmarkHigherIsBetter": true`.
 
@@ -53,27 +53,29 @@ Because CI timing is noisy, benchmark is judged by **percent change against a to
 
 ### Node
 
+`npm exec --no --` runs the version your lockfile installed and fails if it is missing, instead of downloading the latest one.
+
 ```bash
 # coverage → coverage/coverage-summary.json  (reports.coverage)
-npx jest --coverage --coverageReporters=json-summary
-# or vitest: npx vitest run --coverage  (coverage.reporter: ['json-summary'])
+npm exec --no -- jest --coverage --coverageReporters=json-summary
+# or vitest: npm exec --no -- vitest run --coverage  (coverage.reporter: ['json-summary'])
 
 # lint (+ complexity) → reports/eslint.json  (reports.lint)
 # enable "complexity": ["warn", 10] in eslint config so complexity violations are counted
-npx eslint . -f json -o reports/eslint.json || true   # || true: don't abort collect on lint errors
+npm exec --no -- eslint . -f json -o reports/eslint.json || true   # || true: don't abort collect on lint errors
 # or oxlint: node oxlint-report.mjs reports/oxlint.json  (scripts/oxlint-report.mjs converts to eslint's shape)
 #   set "complexityRule": "eslint(complexity)" and enable complexity in .oxlintrc.json
 
 # security → reports/npm-audit.json  (reports.audit)
 npm audit --json > reports/npm-audit.json || true
 
-# dependencies: collected automatically via `npx madge --circular` — no report file needed
+# dependencies: collected automatically with madge — no report file needed
 
 # mutation (slow — own job) → reports/mutation/mutation.json  (reports.mutation)
-npx stryker run   # configure stryker's json reporter to reports/mutation/mutation.json
+npm exec --no -- stryker run   # configure stryker's json reporter to reports/mutation/mutation.json
 
 # benchmark (own job) → reports/bench.json  (reports.benchmark)
-npx vitest bench --outputJson=reports/bench.json     # or a tinybench script writing its results
+npm exec --no -- vitest bench --outputJson=reports/bench.json     # or a tinybench script writing its results
 ```
 
 ### Java / Maven
@@ -187,8 +189,8 @@ jobs:
         with: { node-version: 22, cache: npm }
 
       - run: npm ci
-      - run: npx jest --coverage --coverageReporters=json-summary
-      - run: npx eslint . -f json -o reports/eslint.json || true
+      - run: npm exec --no -- jest --coverage --coverageReporters=json-summary
+      - run: npm exec --no -- eslint . -f json -o reports/eslint.json || true
       - run: npm audit --json > reports/npm-audit.json || true
 
       - run: node quality-gate.mjs collect
@@ -294,8 +296,8 @@ Why keep them out of the gate: the ratchet answers "did a metric get worse?"; a 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npx playwright install --with-deps
-      - run: npx playwright test     # or cypress; Java: REST-assured / testcontainers
+      - run: npm exec --no -- playwright install --with-deps
+      - run: npm exec --no -- playwright test     # or cypress; Java: REST-assured / testcontainers
 ```
 
 Visual-regression (screenshot diffing via Playwright snapshots or Percy) is the same shape — a pass/fail job, not a gate metric. Keep e2e off the fast PR path if it's slow; run it as its own required job so a red run still blocks merge.

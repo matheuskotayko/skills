@@ -227,7 +227,7 @@ function collectComplexity(cfg) {
 function collectDependencies(cfg) {
   const root = cfg.root || ".";
   try {
-    const out = execFileSync("npx", ["--yes", "madge@8", "--circular", "--json", root], { encoding: "utf8" });
+    const out = execFileSync("npx", ["--yes", "madge@8.0.0", "--circular", "--json", root], { encoding: "utf8" });
     const cycles = JSON.parse(out);
     return Array.isArray(cycles) ? cycles.length : Object.keys(cycles).length;
   } catch {
@@ -386,7 +386,7 @@ export function compareBenchmarks(base = {}, cur = {}, opts = {}) {
   for (const [name, value] of Object.entries(cur)) {
     const b = base?.[name];
     if (b == null || b === 0) {
-      // new benchmark (or unusable baseline): start tracking it, never judge it
+      // new benchmark (or unusable baseline): start tracking it without comparing
       next[name] = value;
       rows.push({ label: `benchmark: ${name}`, base: b ?? null, cur: value, delta: null, deltaText: "new", status: "absent", unit });
       continue;

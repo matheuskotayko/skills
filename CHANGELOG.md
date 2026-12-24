@@ -15,10 +15,12 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `quality-gate`:
   - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
   - Babysitting asks before each push and resolves only threads opened by bots.
+  - madge and oxlint are pinned to an exact version, and the examples use the version in the project's lockfile.
 
 ### Fixed
 - `quality-gate`:
   - `update` leaves `baseline.json` untouched when no metric changed.
+  - `oxlint-report.mjs` fails when oxlint can't run, instead of reporting 0 violations.
 
 ## [1.0.0] - 2026-11-11
 
