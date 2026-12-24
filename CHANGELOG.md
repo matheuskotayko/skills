@@ -17,6 +17,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `quality-gate`, security of the project's own code:
   - `code` command: a new Semgrep finding blocks the PR, an old one is only listed, and an incomplete analysis blocks. Exceptions go in `codeIgnore`, with a reason and an end date.
   - CI recipe with pinned Semgrep and rules, and with `secret-scan`.
+- `scripts/code-security-test.mjs` measures detection and false positives with real Semgrep, on this and older versions.
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
 
 ### Changed

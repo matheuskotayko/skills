@@ -19,3 +19,20 @@ jobs:
           for f in scripts/*.mjs skills/*/scripts/*.mjs; do
             echo "== $f"; node "$f" --selftest
           done
+  code-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SEMGREP_VERSION: 1.190.0
+      RULES_COMMIT: bcee624f7732fd29d7fea9a3256a4aa9d3a9bbe3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - run: |
+          pipx install "semgrep==$SEMGREP_VERSION"
+          git init -q "$RUNNER_TEMP/rules"
+          git -C "$RUNNER_TEMP/rules" fetch -q --depth 1 https://github.com/semgrep/semgrep-rules "$RULES_COMMIT"
+          git -C "$RUNNER_TEMP/rules" checkout -q FETCH_HEAD
+      - run: node scripts/code-security-test.mjs --rules="$RUNNER_TEMP/rules" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
