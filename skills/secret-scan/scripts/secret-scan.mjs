@@ -37,6 +37,10 @@ const PATTERNS = [
 // Lines/values that are obviously placeholders, not real secrets.
 const ALLOW_RE = /(example|sample|dummy|placeholder|changeme|your[_-]?|<[^>]+>|xxxx+|redacted|process\.env|import\.meta\.env|getenv|os\.environ|\$\{)/i;
 
+// A reviewed false positive: put this in a comment on the line, with the reason. It is explicit and
+// easy to search for, and quality-gate counts it as a suppression, so a new one shows up.
+const IGNORE_RE = /\bsecret-scan:ignore\b/;
+
 // --- pure detection ----------------------------------------------------------
 export function redact(match) {
   const head = match.slice(0, 4);
@@ -47,6 +51,7 @@ export function redact(match) {
 // allowlisted line (an insecure ${VAR:-default} is exactly a `${` the allowlist
 // would otherwise suppress); the rest are skipped when the line is allowlisted.
 export function detectSecrets(line, allow = ALLOW_RE) {
+  if (IGNORE_RE.test(line)) return [];
   const allowlisted = allow.test(line);
   const hits = [];
   for (const { type, re, always } of PATTERNS) {
@@ -159,6 +164,10 @@ function selftest() {
   assert(detectSecrets("POSTGRES_PASSWORD: ${DB_PASSWORD" + ":=changeme123}").some((h) => h.type === "insecure-default-secret"), "flag := default too");
   assert(detectSecrets("PORT=${PORT:-3000}").length === 0, "non-secret var default is not flagged");
   assert(detectSecrets("HOST=${DB_HOST}").length === 0, "plain env expansion is not a secret");
+
+  // a reviewed false positive is skipped, whatever the pattern
+  assert(detectSecrets("token = " + '"fixture-value-1" // secret-scan:ignore test fixture').length === 0, "ignore marker skips the line");
+  assert(detectSecrets("P: ${DB_PASSWORD" + ":-localonly} # secret-scan:ignore local database").length === 0, "ignore marker skips insecure defaults too");
 
   // redaction never reveals the secret
   const r = redact(aws);

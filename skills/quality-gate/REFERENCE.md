@@ -183,7 +183,7 @@ MEDIUM is the default because of the last row: each finding that isn't a real pr
 
 ### Secrets — `secret-scan`
 
-Copy `secret-scan.mjs` from the [secret-scan](../secret-scan/SKILL.md) skill next to the gate. Any secret in the tree blocks, new or old. Run it locally first and deal with what it finds, or every PR will block. To accept a fake value, change `ALLOW_RE` in a PR of its own: a PR is judged by the target branch's copy. It skips lines with words like `example` or `sample`, even if a real key is on them. History (`--git`) is left out of CI, since an old leak would block forever; run it by hand.
+Copy `secret-scan.mjs` from the [secret-scan](../secret-scan/SKILL.md) skill next to the gate. Any secret in the tree blocks, new or old. Run it locally first and deal with what it finds, or every PR will block. To accept a fake value, put `secret-scan:ignore` and the reason in a comment on that line; `suppressions` counts it. It skips lines with words like `example` or `sample`, even if a real key is on them. History (`--git`) is left out of CI, since an old leak would block forever; run it by hand.
 
 ### Other stacks (Python/Ruby/…)
 
@@ -277,6 +277,13 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: metrics, path: metrics.json, retention-days: 1 }
       - run: node "$RUNNER_TEMP/gate.mjs" check ${{ steps.ruler.outputs.args }}   # exit 1 blocks the PR
+      # A PR that changes the ruler must also pass its own. Otherwise a stricter ruler (a lower
+      # limit, a new metric) gets in unmeasured and fails main and every PR after it.
+      - if: github.event_name == 'pull_request' && steps.guard.outputs.approved != 'true'
+        run: |
+          git diff --quiet HEAD^1 HEAD -- qualitygate.config.json baseline.json quality-gate.mjs && exit 0
+          node quality-gate.mjs collect
+          node quality-gate.mjs check
 
       - if: always()
         run: cat quality-gate-summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -437,7 +444,7 @@ Reading the ruler from the target branch stops a PR from bringing its own. The `
 
 GitHub doesn't let anyone approve their own PR, and an agent using your account is you. So strict mode locks out a person working alone. The price of solo mode: "the agent doesn't merge with `guard` red" is an instruction, not a lock.
 
-In solo mode, change the ruler in a PR of its own, before the code that needs it: `gate` and `code-security` keep judging by the target branch, so a new exception or tolerance only counts once it is merged. Lowering `baseline.json` doesn't last: the next run on main measures again and raises it back. To accept a worse number, use `tolerances` or turn the metric off.
+In solo mode, change the ruler in a PR of its own, before the code that needs it: `gate` and `code-security` keep judging by the target branch, so a new exception or tolerance only counts once it is merged. Lowering `baseline.json` doesn't last: the next run on main measures again and raises it back. To accept a worse number, use `tolerances` or turn the metric off. Making the ruler stricter works the other way: the PR also has to pass its own ruler, so fix the code or record the new number in `baseline.json` in the same PR.
 
 `.github/workflows/quality-gate-guard.yml`:
 

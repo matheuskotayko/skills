@@ -13,11 +13,12 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `quality-gate`, protection against a PR that changes its own ruler:
   - `collect` and `check` take `--base=<ref>` and read the config and baseline from the target branch.
   - `guard` command and workflow: changing the baseline, config, gate or CI turns the check red. Working alone (default), a person merges that PR; in strict mode it blocks until someone in `rulerApprovers` approves. Other PRs need no approval.
-  - `suppressions` and `skippedTests` metrics, on by default in the `full` preset, and a warning for deleted test files.
+  - `suppressions` and `skippedTests` metrics, on by default in the `full` preset (`skippedTests` also looks inside a test folder listed in `exclude`), and a warning for deleted test files.
 - `quality-gate`, security of the project's own code:
   - `code` command: a new Semgrep finding blocks the PR, an old one is only listed, and an incomplete analysis blocks. Exceptions go in `codeIgnore`, with a reason and an end date.
   - CI recipe with pinned Semgrep and rules, and with `secret-scan`.
 - `quality-gate`: `root` accepts a list of folders.
+- `secret-scan`: `secret-scan:ignore` in a comment skips a reviewed false positive. `quality-gate` counts it in `suppressions`.
 - `scripts/code-security-test.mjs` measures detection and false positives with real Semgrep, on this and older versions.
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
 
@@ -32,6 +33,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `quality-gate`:
   - `update` leaves `baseline.json` untouched when no metric changed.
   - `oxlint-report.mjs` fails when oxlint can't run, instead of reporting 0 violations.
+  - In the CI recipe, a PR that changes the ruler is also judged by its own, so a stricter one can't break main after the merge.
   - `dependencies` counts circular dependencies. Before, finding a cycle made madge exit 1 and the metric was dropped, so the gate never saw one.
 - `secret-scan`: the script no longer reports its own test strings when copied into a project, and no longer skips files with accents in the name.
 

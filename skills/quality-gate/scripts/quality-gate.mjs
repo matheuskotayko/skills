@@ -122,11 +122,15 @@ function countLargeFiles(cfg) {
 
 // Silencing a tool lowers `lint` or hides a finding without fixing it, so each one is counted.
 // ponytail: plain text match, so a mention inside a string counts too. Harmless for a ratchet.
-const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosem(?:grep)?\b|\b(?:istanbul|c8|v8) ignore\b/g;
+const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bsecret-scan:ignore\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosem(?:grep)?\b|\b(?:istanbul|c8|v8) ignore\b/g;
 // `.only` is here because it skips every other test in the file.
 const SKIPPED_TEST = /\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|skipIf|only|todo|fixme)\b|\bx(?:it|test|describe)\s*\(|@(?:Disabled|Ignore)\b|\bpytest\.mark\.skip|\bunittest\.skip/g;
 export const countSuppressions = (text) => (text.match(SUPPRESSION) || []).length;
 export const countSkippedTests = (text) => (text.match(SKIPPED_TEST) || []).length;
+
+// A config often excludes the test folder to measure only production code. Skipped tests live there.
+const TEST_FOLDER = /^(?:__tests__|tests?|specs?|e2e)$/;
+const withTests = (cfg) => ({ ...cfg, exclude: cfg.exclude?.filter((name) => !TEST_FOLDER.test(name)) });
 
 function sumSources(cfg, count) {
   let total = 0;
@@ -424,7 +428,7 @@ function collect(cfg, preset) {
   if (active.includes("lint")) metrics.lint = collectLint(cfg, active.includes("complexity"));
   if (active.includes("largeFiles")) metrics.largeFiles = countLargeFiles(cfg);
   if (active.includes("suppressions")) metrics.suppressions = sumSources(cfg, countSuppressions);
-  if (active.includes("skippedTests")) metrics.skippedTests = sumSources(cfg, countSkippedTests);
+  if (active.includes("skippedTests")) metrics.skippedTests = sumSources(withTests(cfg), countSkippedTests);
   if (active.includes("complexity")) metrics.complexity = collectComplexity(cfg);
   if (active.includes("dependencies")) metrics.dependencies = collectDependencies(cfg);
   if (active.includes("mutation")) metrics.mutation = collectMutation(cfg);
@@ -1021,6 +1025,9 @@ function selftest() {
   for (const d of ["a", "b"]) { mkdirSync(join(tree, d)); writeFileSync(join(tree, d, "x.js"), "it.skip('x');\n"); }
   assert(sumSources({ root: join(tree, "a") }, countSkippedTests) === 1, "root: one folder");
   assert(sumSources({ root: [join(tree, "a"), join(tree, "b")] }, countSkippedTests) === 2, "root: every folder in the list is measured");
+  mkdirSync(join(tree, "test")); writeFileSync(join(tree, "test", "y.js"), "it.skip('y');\n");
+  const noTests = { root: tree, exclude: ["a", "b", "test"] };
+  assert(sumSources(noTests, countSkippedTests) === 0 && sumSources(withTests(noTests), countSkippedTests) === 1, "skippedTests looks inside an excluded test folder");
   rmSync(tree, { recursive: true });
 
   // (l7) an update with nothing new leaves the baseline file untouched
