@@ -11,8 +11,9 @@
 // The report REDACTS every match — it prints the type and a 4-char prefix, never
 // the secret. A report that quoted secrets would itself be the leak.
 
-import { readFileSync, readdirSync, statSync, existsSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, statSync, existsSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 // --- patterns ----------------------------------------------------------------
@@ -83,9 +84,10 @@ function walk(dir, out = []) {
 // Outside a repo, walk everything.
 function filesToScan(root) {
   try {
-    const out = execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard"],
+    const out = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
       { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    return out.split("\n").filter(Boolean).map((p) => join(root, p))
+    // -z: without it git quotes names with accents, and the file would be skipped silently
+    return out.split("\0").filter(Boolean).map((p) => join(root, p))
       .filter((f) => !BINARY.test(f) && !TEMPLATE.test(f) && existsSync(f));
   } catch {
     return walk(root);
@@ -141,9 +143,11 @@ function report(findings) {
 function selftest() {
   const assert = (c, m) => { if (!c) { console.error("FAIL:", m); process.exit(1); } };
 
-  assert(detectSecrets("const k = 'AKIA1234567890ABCDEF';").some((h) => h.type === "aws-access-key"), "detect AWS key");
-  assert(detectSecrets("-----BEGIN RSA PRIVATE KEY-----").some((h) => h.type === "private-key"), "detect private key header");
-  assert(detectSecrets(`api_key = "s3cr3tvalue123"`).some((h) => h.type === "generic-secret-assignment"), "detect generic assignment");
+  // The fakes are split so this file, copied into a project, doesn't report itself.
+  const aws = "AKIA" + "1234567890ABCDEF";
+  assert(detectSecrets(`const k = '${aws}';`).some((h) => h.type === "aws-access-key"), "detect AWS key");
+  assert(detectSecrets("-----BEGIN RSA " + "PRIVATE KEY-----").some((h) => h.type === "private-key"), "detect private key header");
+  assert(detectSecrets("api_key = " + '"s3cr3tvalue123"').some((h) => h.type === "generic-secret-assignment"), "detect generic assignment");
 
   // allowlist: placeholders and env lookups must NOT flag
   assert(detectSecrets(`api_key = "your-api-key-here"`).length === 0, "placeholder is allowlisted");
@@ -151,14 +155,21 @@ function selftest() {
 
   // insecure ${VAR:-default}: a baked-in default for a secret-named var, flagged
   // even though `${` normally trips the allowlist. A plain env expansion is not.
-  assert(detectSecrets("JWT_SECRET=${JWT_SECRET:-devsupersecret}").some((h) => h.type === "insecure-default-secret"), "flag insecure secret default");
-  assert(detectSecrets("POSTGRES_PASSWORD: ${DB_PASSWORD:=changeme123}").some((h) => h.type === "insecure-default-secret"), "flag := default too");
+  assert(detectSecrets("JWT_SECRET=${JWT_SECRET" + ":-devsupersecret}").some((h) => h.type === "insecure-default-secret"), "flag insecure secret default");
+  assert(detectSecrets("POSTGRES_PASSWORD: ${DB_PASSWORD" + ":=changeme123}").some((h) => h.type === "insecure-default-secret"), "flag := default too");
   assert(detectSecrets("PORT=${PORT:-3000}").length === 0, "non-secret var default is not flagged");
   assert(detectSecrets("HOST=${DB_HOST}").length === 0, "plain env expansion is not a secret");
 
   // redaction never reveals the secret
-  const r = redact("AKIA1234567890ABCDEF");
+  const r = redact(aws);
   assert(r.startsWith("AKIA") && !r.includes("567890"), "redact shows prefix only, hides body");
+
+  // a file name with accents is scanned too (git quotes it unless -z is used)
+  const dir = mkdtempSync(join(tmpdir(), "secret-scan-"));
+  execFileSync("git", ["init", "-q", dir]);
+  writeFileSync(join(dir, "configura\u00e7\u00e3o.yml"), `key: ${aws}\n`);
+  assert(scanTree(dir).length === 1, "scan a file whose name has accents");
+  rmSync(dir, { recursive: true, force: true });
 
   console.log("selftest OK");
 }

@@ -8,9 +8,11 @@
 //   check     compare metrics.json against baseline.json; exit 1 on any regression
 //   update    rewrite baseline.json with the improved values (run on merge to main)
 //   guard     on a PR, exit 1 if it changes the ruler (baseline, config, gate, CI) without approval
+//   code      judge two Semgrep reports: --all=<full scan> --new=<scan with --baseline-commit>;
+//             exit 1 on a new security finding or an incomplete analysis
 //   --selftest run inline asserts and exit
 //
-//   --base=<ref>        (collect, check) read config and baseline from that git ref, so a PR is
+//   --base=<ref>        (collect, check, code) read config and baseline from that git ref, so a PR is
 //                       judged by the target branch's ruler and not by the one it brings
 //   --ruler-approved    with --base: a person approved the ruler change, use the PR's copy
 //   --preset=lite|full  pick which metrics run without editing the config:
@@ -117,7 +119,7 @@ function countLargeFiles(cfg) {
 
 // Silencing a tool lowers `lint` or hides a finding without fixing it, so each one is counted.
 // ponytail: plain text match, so a mention inside a string counts too. Harmless for a ratchet.
-const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosemgrep\b|\b(?:istanbul|c8|v8) ignore\b/g;
+const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosem(?:grep)?\b|\b(?:istanbul|c8|v8) ignore\b/g;
 // `.only` is here because it skips every other test in the file.
 const SKIPPED_TEST = /\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|skipIf|only|todo|fixme)\b|\bx(?:it|test|describe)\s*\(|@(?:Disabled|Ignore)\b|\bpytest\.mark\.skip|\bunittest\.skip/g;
 export const countSuppressions = (text) => (text.match(SUPPRESSION) || []).length;
@@ -353,13 +355,15 @@ function collectSecurity(cfg) {
   return countAuditVulns(readJSON(p), ignoredAdvisories(cfg.securityIgnore));
 }
 
-// cfg.securityIgnore: advisories with no published fix, as [{ advisory, until, reason }]. All three
-// are required and `until` is YYYY-MM-DD (inclusive, UTC). An incomplete or expired entry ignores
-// nothing, so the vulnerability counts again and someone has to review the exception.
-export function ignoredAdvisories(entries = [], today = new Date().toISOString().slice(0, 10)) {
-  return entries
-    .filter((e) => e.advisory && e.reason && /^\d{4}-\d{2}-\d{2}$/.test(e.until) && e.until >= today)
-    .map((e) => e.advisory);
+// Exceptions (securityIgnore, codeIgnore) need every key in `required` plus `reason` and `until`
+// (YYYY-MM-DD, inclusive, UTC). An incomplete or expired entry excuses nothing, so the finding
+// counts again and someone has to review it.
+const isActive = (e, required, today = new Date().toISOString().slice(0, 10)) =>
+  [...required, "reason"].every((k) => e[k]) && /^\d{4}-\d{2}-\d{2}$/.test(e.until) && e.until >= today;
+
+// cfg.securityIgnore: advisories with no published fix, as [{ advisory, until, reason }].
+export function ignoredAdvisories(entries = [], today) {
+  return entries.filter((e) => isActive(e, ["advisory"], today)).map((e) => e.advisory);
 }
 
 // A package drops out only if every advisory behind it is ignored. Pure so --selftest can exercise it.
@@ -572,7 +576,75 @@ export const isTestFile = (path) => TEST_FILE.test(path);
 
 // Test files the PR removes. A moved file is a rename, not a deletion.
 function deletedTestFiles(base) {
-  return git("diff", "-M", "--diff-filter=D", "--name-only", `${base}...HEAD`).split("\n").filter(isTestFile);
+  return git("diff", "-M", "--diff-filter=D", "--name-only", "-z", `${base}...HEAD`).split("\0").filter(isTestFile);
+}
+
+// --- code: security findings in the PR's own code ----------------------------
+// Pass/fail, outside the ratchet, like osv-gate. Semgrep separates new from old: `all` is the full
+// scan, `fresh` the same scan with --baseline-commit. A security rule of severity WARNING or above
+// blocks if its confidence reaches cfg.codeMinConfidence (default MEDIUM); a new one below it warns.
+const BLOCKING_SEVERITY = ["WARNING", "ERROR", "MEDIUM", "HIGH", "CRITICAL"];
+const isSecurity = ({ extra: { severity, metadata = {} } }) =>
+  metadata.category === "security" && BLOCKING_SEVERITY.includes(severity);
+const CONFIDENCE = ["LOW", "MEDIUM", "HIGH"];
+// check_id is prefixed with the folder the rules were loaded from; the rule's own id comes last.
+const ruleId = (r) => r.check_id.split(".").pop();
+
+// changed: source files the PR touches. Returns { blocking, known, weak, problems }.
+export function judgeCode(all, fresh, { changed = [], ignore = [], minConfidence = "MEDIUM", today } = {}) {
+  const problems = [];
+  if (!CONFIDENCE.includes(minConfidence)) problems.push(`codeMinConfidence must be ${CONFIDENCE.join(", ")}: ${minConfidence}`);
+  for (const [name, rep] of [["--all", all], ["--new", fresh]]) {
+    if (!Array.isArray(rep?.results) || !Array.isArray(rep?.errors)) { problems.push(`${name}: not a Semgrep report`); continue; }
+    for (const e of rep.errors) {
+      const type = [e.type].flat()[0];
+      if (e.level === "error" || /timeout|memory/i.test(type)) problems.push(`${name}: ${type} ${e.path ?? ""}`.trim());
+    }
+  }
+  if (problems.length) return { blocking: [], known: [], weak: [], problems };
+  const scanned = new Set(all.paths?.scanned);
+  if (!scanned.size) problems.push("--all: no file was analyzed");
+  for (const f of changed) if (!scanned.has(f)) problems.push(`changed file not analyzed: ${f}`);
+
+  const entriesFor = (r) => ignore.filter((e) => e.rule === ruleId(r) && e.path === r.path);
+  const excused = (r) => entriesFor(r).some((e) => isActive(e, ["rule", "path"], today));
+  const id = (r) => [r.check_id, r.path, r.start.line, r.start.col].join("\0");
+  const isNew = new Set(fresh.results.map(id));
+  const strong = (r) => CONFIDENCE.indexOf(r.extra.metadata.confidence) >= CONFIDENCE.indexOf(minConfidence);
+  const security = all.results.filter((r) => isSecurity(r) && !excused(r));
+  const open = security.filter(strong);
+  const weak = security.filter((r) => !strong(r) && isNew.has(id(r)));
+  // An old finding with an exception that lapsed blocks too, or the deadline would mean nothing
+  // once the PR that added it is merged.
+  const blocks = (r) => isNew.has(id(r)) || entriesFor(r).length > 0;
+  return { blocking: open.filter(blocks), known: open.filter((r) => !blocks(r)), weak, problems };
+}
+
+function codeSummary({ blocking, known, weak, problems }) {
+  const table = (rows) => "| Rule | Where |\n|---|---|\n" + rows.map((r) => `| ${ruleId(r)} | \`${r.path}:${r.start.line}\` |\n`).join("");
+  const failed = blocking.length + problems.length > 0;
+  let md = `## Code security: ${failed ? "❌ blocking" : "✅ no new findings"}\n`;
+  if (problems.length) md += `\n**Incomplete analysis:**\n${problems.map((p) => `- ${p}\n`).join("")}`;
+  if (blocking.length) md += `\n**New findings, or an exception that expired:**\n\n${table(blocking)}`;
+  if (weak.length) md += `\n**⚠️ New, low confidence (warning, not blocking):**\n\n${table(weak)}`;
+  if (known.length) md += `\n<details><summary>${known.length} finding(s) already in the target branch (not blocking)</summary>\n\n${table(known)}\n</details>\n`;
+  return md;
+}
+
+function cmdCode(cfg, base, { all, fresh }) {
+  if (!base || !all || !fresh) {
+    console.error("usage: quality-gate.mjs code --base=<ref> --all=<semgrep.json> --new=<semgrep-new.json>");
+    process.exit(2);
+  }
+  const read = (p) => { try { return readJSON(p); } catch { return null; } };
+  const exts = cfg.codeExt || [".java", ".js", ".jsx", ".ts", ".tsx"];
+  const changed = git("diff", "--relative", "--diff-filter=d", "--name-only", "-z", `${base}...HEAD`).split("\0")
+    .filter((f) => exts.some((e) => f.endsWith(e)) && !isTestFile(f));
+  const result = judgeCode(read(all), read(fresh), { changed, ignore: cfg.codeIgnore, minConfidence: cfg.codeMinConfidence });
+  const md = codeSummary(result);
+  console.log(md);
+  writeFileSync(cfg.codeSummaryFile || "code-security-summary.md", md);
+  if (result.blocking.length || result.problems.length) process.exit(1);
 }
 
 // --- guard: who may change the ruler -----------------------------------------
@@ -580,7 +652,7 @@ function deletedTestFiles(base) {
 // name in any folder; anything else = that exact path from the repo root.
 const PROTECTED = [
   "baseline.json", "qualitygate.config.json", "quality-gate.mjs", "osv-gate.mjs", "oxlint-report.mjs",
-  "osv-scanner.toml", "CODEOWNERS", ".github/",
+  "secret-scan.mjs", ".semgrepignore", "osv-scanner.toml", "CODEOWNERS", ".github/",
   // read from the PR's tree by the tools behind a metric; each can lower it without touching code
   ".madgerc", ".jscpd.json", "eslint-suppressions.json",
 ];
@@ -895,6 +967,35 @@ function selftest() {
   assert(!guard(change, [], "gate[bot]", "rui"), "guard: someone else's push to the App's PR blocks");
   assert(!guard(["baseline.json", "src/a.ts"], [], "gate[bot]"), "guard: the App may only change the baseline");
 
+  // (l10) code: only new, relevant findings block; an analysis that didn't run blocks too
+  const hit = (rule, line, extra = {}) => ({
+    check_id: `tmp.rules.java.${rule}`, path: "src/A.java", start: { line, col: 1 },
+    extra: { severity: extra.severity ?? "WARNING", metadata: { category: extra.category ?? "security", confidence: extra.confidence ?? "MEDIUM" } },
+  });
+  const rep = (...results) => ({ results, errors: [], paths: { scanned: ["src/A.java"] } });
+  const judge = (all, fresh, opts) => { const j = judgeCode(all, fresh, opts); return `${j.blocking.length}/${j.known.length}/${j.problems.length}`; };
+  const [sqli, xss] = [hit("sqli", 3), hit("xss", 9)];
+  assert(judge(rep(), rep()) === "0/0/0", "code: clean passes");
+  assert(judge(rep(sqli, xss), rep(xss)) === "1/1/0", "code: new blocks, old is only listed");
+  for (const weak of [{ severity: "INFO" }, { confidence: "LOW" }, { category: "correctness" }])
+    assert(judge(rep(hit("x", 1, weak)), rep(hit("x", 1, weak))) === "0/0/0", `code: ${JSON.stringify(weak)} doesn't block`);
+  const low = rep(hit("x", 1, { confidence: "LOW" }));
+  assert(judgeCode(low, low).weak.length === 1 && judgeCode(low, rep()).weak.length === 0, "code: a new low-confidence finding warns, an old one doesn't");
+  assert(judge(low, low, { minConfidence: "LOW" }) === "1/0/0", "code: codeMinConfidence LOW blocks it");
+  assert(judge(rep(), rep(), { minConfidence: "low" }) === "0/0/1", "code: an invalid codeMinConfidence blocks");
+  const ex = { rule: "sqli", path: "src/A.java", until: "2026-06-30", reason: "constants only" };
+  const withEx = (e, today = "2026-06-30") => judge(rep(sqli), rep(sqli), { ignore: [e], today });
+  assert(withEx(ex) === "0/0/0", "code: a valid exception passes");
+  assert(withEx(ex, "2026-07-01") === "1/0/0", "code: an expired exception blocks");
+  assert(judge(rep(sqli), rep(), { ignore: [ex], today: "2026-07-01" }) === "1/0/0", "code: an expired exception blocks an old finding too");
+  assert(withEx({ ...ex, reason: "" }) === "1/0/0", "code: reason is required");
+  assert(withEx({ ...ex, path: "src/B.java" }) === "1/0/0", "code: an exception covers only its file");
+  assert(judge(null, rep()) === "0/0/1", "code: an unreadable report blocks");
+  assert(judge({ ...rep(), errors: [{ level: "warn", type: "Timeout", path: "src/A.java" }] }, rep()) === "0/0/1", "code: a timeout blocks");
+  assert(judge({ ...rep(), errors: [{ level: "warn", type: ["PartialParsing", []] }] }, rep()) === "0/0/0", "code: a partial parse doesn't block");
+  assert(judge({ ...rep(), paths: { scanned: [] } }, rep()) === "0/0/1", "code: nothing analyzed blocks");
+  assert(judge(rep(), rep(), { changed: ["src/B.java"] }) === "0/0/1", "code: a changed file left out blocks");
+
   // (l7) an update with nothing new leaves the baseline file untouched
   const dir = mkdtempSync(join(tmpdir(), "quality-gate-"));
   const [bp, mp] = [join(dir, "baseline.json"), join(dir, "metrics.json")];
@@ -924,6 +1025,7 @@ const preset = rest.find((a) => a.startsWith("--preset="))?.split("=")[1];
 const baseArg = rest.find((a) => a.startsWith("--base="));
 const base = baseArg?.slice("--base=".length);
 if (baseArg && !base) { console.error("--base needs a git ref"); process.exit(2); } // an empty variable in CI must not turn it off
+const opt = (name) => rest.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
 const approved = rest.includes("--ruler-approved");
 const config = () => loadConfig(cfgPath, approved ? undefined : base);
 
@@ -931,8 +1033,9 @@ switch (cmd) {
   case "collect": cmdCollect(config(), preset); break;
   case "check": cmdCheck(config(), preset, { base, approved }); break;
   case "update": cmdUpdate(loadConfig(cfgPath), preset); break;
+  case "code": cmdCode(config(), base, { all: opt("all"), fresh: opt("new") }); break;
   case "guard": cmdGuard(config()); break;
   default:
-    console.error("usage: quality-gate.mjs <collect|check|update|guard> [--config=path] [--preset=lite|full] [--base=ref [--ruler-approved]] | --selftest");
+    console.error("usage: quality-gate.mjs <collect|check|update|code|guard> [--config=path] [--preset=lite|full] [--base=ref [--ruler-approved]] | --selftest");
     process.exit(2);
 }

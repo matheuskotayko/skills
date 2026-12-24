@@ -136,6 +136,55 @@ node osv-gate.mjs osv.json
 
 Justified exceptions to `osv-gate` go in `osv-scanner.toml` (`[[IgnoredVulns]]` with `reason` and `ignoreUntil`), passed via `--config`; osv-scanner drops them from the report. In CI, download a pinned release and verify it against `osv-scanner_SHA256SUMS` before running it.
 
+### Your own code — `code`
+
+`npm audit` and `osv-gate` look at dependencies. [Semgrep](https://semgrep.dev) looks for vulnerable patterns in the code you write: injection, XXE, weak crypto. It runs twice, once on everything and once with `--baseline-commit`, which reports only what the PR adds. `quality-gate.mjs code` reads both reports:
+
+- **New finding** → blocks. Pass/fail, outside the ratchet.
+- **Finding already in the target branch** → listed in the summary, doesn't block. Moving lines or renaming the file doesn't make it new.
+- **Analysis incomplete** → blocks: missing report, Semgrep error, timeout, or a changed source file (`codeExt`, default Java/JS/TS) that wasn't analyzed.
+
+Only `security` rules of severity WARNING or above count, and confidence MEDIUM or above blocks. A new finding of LOW confidence shows as a warning; `"codeMinConfidence": "LOW"` makes it block too. The CI recipe is in §3.
+
+**Exceptions** go in the config, never in the code (`--disable-nosem` ignores `nosemgrep` comments, and `suppressions` counts them):
+
+```json
+"codeIgnore": [
+  {
+    "rule": "formatted-sql-string",
+    "path": "src/main/java/demo/CountAdapter.java",
+    "until": "2026-06-30",
+    "reason": "The concatenated names are constants; no user input reaches the query."
+  }
+]
+```
+
+All four fields are required and `path` is exact. An entry covers every finding of that rule in that file. Once it expires the finding blocks again, even if it is old by then. The config is part of the ruler, so adding an entry needs approval (§3a).
+
+**What to expect.** Measured with Semgrep 1.190.0, rules at `bcee624`, no rules of our own:
+
+| Test set | Blocking at MEDIUM (default) | Blocking at LOW |
+|---|---|---|
+| 14 vulnerable files in `scripts/code-security-cases` of the skills repo (Spring, React, browser TS) | 7 blocked, 3 more warned | 10 blocked |
+| The same 14, fixed | 0 blocked | 0 blocked |
+| [OWASP Benchmark](https://github.com/OWASP-Benchmark/BenchmarkJava) 1.2, vulnerable / safe cases blocked | 68% / 39% | 88% / 42% |
+| 24 real commits of a Spring + React system | 0 blocked | 2 blocked |
+
+MEDIUM is the default because of the last row: each finding that isn't a real problem needs an exception approved by someone else. LOW catches more; use it if you can afford the reviews. The OWASP safe cases are built to fool static analysis, so ordinary code gives far fewer false positives.
+
+**What it doesn't catch:**
+- **IDOR and broken access control.** The code is valid; what's missing is a business rule ("this order belongs to this customer"). Cover it with authorization tests: user A asks for user B's resource and must get 403 or 404.
+- **Mass assignment.** Binding a request to an entity looks like any other binding. Use a DTO with only the editable fields, and test that sending an extra one (`role`, `price`) changes nothing.
+- Four of our 14 cases got no finding at all: `dangerouslySetInnerHTML`, a `javascript:` link, SSRF and path traversal, in the form we wrote them. `innerHTML`, `eval` and Java deserialization only warn by default. A green check doesn't mean the code is safe.
+- Folders Semgrep skips by default, such as `build`, `dist`, `vendor`, `test` and `tests`. If your source has a package with one of the first three names, changing it blocks as "not analyzed" until the repo has its own `.semgrepignore`.
+- Data that crosses files: the free engine follows it only inside one function.
+
+**Licence:** the rules are under the [Semgrep Rules License](https://semgrep.dev/legal/rules-license), which allows internal business use and forbids redistributing them. Download them in CI, as the recipe does; don't copy them into your repo.
+
+### Secrets — `secret-scan`
+
+Copy `secret-scan.mjs` from the [secret-scan](../secret-scan/SKILL.md) skill next to the gate. Any secret in the tree blocks, new or old. Run it locally first and deal with what it finds, or every PR will block. To accept a fake value, change `ALLOW_RE` in a PR of its own: a PR is judged by the target branch's copy. It skips lines with words like `example` or `sample`, even if a real key is on them. History (`--git`) is left out of CI, since an old leak would block forever; run it by hand.
+
 ### Other stacks (Python/Ruby/…)
 
 The comparator is agnostic — only the recipe is missing. Produce a coverage number and a lint count however your stack does (e.g. `coverage json`, `rubocop --format json`) and point `reports.*` at the output. `duplication` and `largeFiles` already work everywhere.
@@ -235,6 +284,78 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh pr comment "${{ github.event.pull_request.number }}" --body-file quality-gate-summary.md
 
+  # Security of the code itself (§2, "Your own code"). A job of its own, with no install or build:
+  # nothing from the PR runs here, so the PR can't forge the report.
+  code-security:
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - name: Install Semgrep and its rules, both pinned
+        env:
+          SEMGREP_VERSION: 1.190.0
+          RULES_COMMIT: bcee624f7732fd29d7fea9a3256a4aa9d3a9bbe3
+        run: |
+          pipx install "semgrep==$SEMGREP_VERSION"
+          git init -q "$RUNNER_TEMP/rules"
+          git -C "$RUNNER_TEMP/rules" fetch -q --depth 1 https://github.com/semgrep/semgrep-rules "$RULES_COMMIT"
+          git -C "$RUNNER_TEMP/rules" checkout -q FETCH_HEAD
+      # Same two steps as in `gate`: which script and config judge this PR.
+      - id: guard
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git show HEAD^1:quality-gate.mjs > "$RUNNER_TEMP/gate.mjs" ||
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+          node "$RUNNER_TEMP/gate.mjs" guard --base=HEAD^1 || true
+      - id: ruler
+        env:
+          APPROVED: ${{ steps.guard.outputs.approved }}
+        run: |
+          if [ "$APPROVED" = true ]; then
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+            echo "args=--base=HEAD^1 --ruler-approved" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--base=HEAD^1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Scan everything, then only what this PR adds
+        run: |
+          # only the languages you use, and only their security rules
+          configs=$(find "$RUNNER_TEMP"/rules/{java,javascript,typescript} -type d -name security -printf '--config=%p ')
+          scan() { # shellcheck disable=SC2086
+            semgrep scan --metrics=off --disable-version-check --disable-nosem --max-target-bytes=0 \
+              --timeout=30 --json $configs "$@" .
+          }
+          scan --output="$RUNNER_TEMP/all.json"
+          scan --output="$RUNNER_TEMP/new.json" --baseline-commit="$(git rev-parse HEAD^1)"
+      - run: node "$RUNNER_TEMP/gate.mjs" code ${{ steps.ruler.outputs.args }} --all="$RUNNER_TEMP/all.json" --new="$RUNNER_TEMP/new.json"
+      - if: always()
+        run: cat code-security-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+  # Doesn't depend on `changes`: a secret in a .md leaks just the same.
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - env: { EVENT: "${{ github.event_name }}" }
+        run: |
+          # on a PR, the target branch's copy: the PR can't loosen the patterns that judge it
+          cp secret-scan.mjs "$RUNNER_TEMP/secret-scan.mjs"
+          if [ "$EVENT" = pull_request ] && git cat-file -e HEAD^1:secret-scan.mjs; then
+            git show HEAD^1:secret-scan.mjs > "$RUNNER_TEMP/secret-scan.mjs"
+          fi
+          node "$RUNNER_TEMP/secret-scan.mjs" scan --root=. --out="$RUNNER_TEMP/secret-scan.md"
+      - if: always()
+        run: cat "$RUNNER_TEMP/secret-scan.md" >> "$GITHUB_STEP_SUMMARY"
+
   # Protected main rejects a direct push, so the baseline advances through its own PR. It is opened
   # with a GitHub App token because a PR opened with GITHUB_TOKEN triggers no workflow: this way the
   # required checks really run on it, and auto-merge waits for them. Setup below.
@@ -284,7 +405,7 @@ jobs:
           gh pr merge "$branch" --squash --auto
 ```
 
-`check` on the PR compares against the target branch's `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate` a **required status check** in the branch ruleset so the block is enforced; the `changes` job exists so that requirement never deadlocks a docs-only PR.
+`check` on the PR compares against the target branch's `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate`, `code-security` and `secrets` **required status checks** in the branch ruleset so the block is enforced (`code-security` after the PR that adds it is merged: before that, the target branch's script may not have the `code` command); the `changes` job exists so that requirement never deadlocks a docs-only PR.
 
 **Setup for `advance-baseline`** (once per repo). On a private repo, rulesets, environments and auto-merge depend on the GitHub plan; check that yours includes them.
 
@@ -337,11 +458,11 @@ Make `guard` a required check, next to `gate`. In the config:
 - `protectedPaths`: more files to protect. `dir/` covers a folder, a bare name matches in any folder, a path matches exactly. List the configs that loosen a metric at the source: eslint, jest/vitest coverage, checkstyle, jacoco exclusions.
 - `baselineBot`: login of the App from §3. Its PR passes only if it changes nothing but `baseline.json` and the App itself made the push.
 
-Always protected: `baseline.json`, `qualitygate.config.json`, the gate scripts, `osv-scanner.toml`, `.madgerc`, `.jscpd.json`, `eslint-suppressions.json`, `CODEOWNERS` and `.github/`. A config with another name must go in `protectedPaths`.
+Always protected: `baseline.json`, `qualitygate.config.json`, the gate scripts, `secret-scan.mjs`, `.semgrepignore`, `osv-scanner.toml`, `.madgerc`, `.jscpd.json`, `eslint-suppressions.json`, `CODEOWNERS` and `.github/`. A config with another name must go in `protectedPaths`.
 
-**To change the ruler on purpose:** open the PR, have someone in `rulerApprovers` approve it, then re-run `guard` and `gate` (`gate` too, even if it had passed: only then does it use the new ruler). An approval doesn't start them by itself: `pull_request_review` would run the PR's version of the workflow. The approval counts only for the latest commit; a new push needs a new one. Once approved, `gate` uses the PR's ruler.
+**To change the ruler on purpose:** open the PR, have someone in `rulerApprovers` approve it, then re-run `guard`, `gate` and `code-security` (all three, even one that had passed: only then do they use the new ruler). An approval doesn't start them by itself: `pull_request_review` would run the PR's version of the workflow. The approval counts only for the latest commit; a new push needs a new one. Once approved, `gate` uses the PR's ruler.
 
-**Monorepo:** the guard workflow reads the root config and each area's `gate` reads its own, so `rulerApprovers` and `protectedPaths` must be in all of them. Without a root config, pass one with `--config=`.
+**Monorepo:** the guard workflow reads the root config and each area's `gate` reads its own, so `rulerApprovers` and `protectedPaths` must be in all of them. `code-security` runs once, from the root, and reads `codeIgnore` from the root config. Without a root config, pass one with `--config=`.
 
 **CODEOWNERS** adds GitHub's own review requirement on top:
 
@@ -361,7 +482,7 @@ It only blocks if the branch ruleset has **Require review from Code Owners** on.
 |---|---|
 | Lower `baseline.json`, raise `tolerances`, turn a metric off, swap the script | `--base` judges by the target branch; `guard` asks for approval |
 | Make a report disappear | an active metric with a baseline and no value blocks |
-| Silence the finding instead of fixing it | `suppressions` |
+| Silence the finding instead of fixing it | `suppressions`; for code security, comments are ignored |
 | Skip the failing test | `skippedTests` |
 | Delete the test | coverage, and a warning in the summary listing the deleted files |
 | Edit the `gate` workflow in the PR | `guard` asks for approval |
@@ -457,6 +578,7 @@ node quality-gate.mjs collect   # → metrics.json (+ .jscpd/ report)
 node quality-gate.mjs check     # compare vs baseline.json → summary + exit 1 on regression
 node quality-gate.mjs update    # advance baseline.json to improved values
 node quality-gate.mjs check --base=origin/main   # judge by the ruler in that git ref (collect takes it too)
+node quality-gate.mjs code --base=origin/main --all=all.json --new=new.json   # judge Semgrep reports (§2)
 node quality-gate.mjs guard     # in a PR workflow: exit 1 on an unapproved ruler change (§3a)
 node quality-gate.mjs --selftest
 node quality-gate.mjs check --config=path/to/qualitygate.config.json
@@ -480,4 +602,4 @@ node quality-gate.mjs collect --preset=lite   # five fundamentals; --preset=full
 
 Benchmark rows report a **percent** delta (absolute nanoseconds aren't readable at a glance) and mark in-band noise as ➖.
 
-Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `rulerApprovers`, `protectedPaths` and `baselineBot` (§3a), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
+Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `codeIgnore`, `codeMinConfidence`, `codeExt` and `codeSummaryFile` (§2), `rulerApprovers`, `protectedPaths` and `baselineBot` (§3a), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
