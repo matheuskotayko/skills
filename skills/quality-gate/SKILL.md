@@ -43,7 +43,7 @@ E2E and regression tests aren't metrics — they pass or fail. They run as separ
 
 ## Babysitting
 
-After opening a PR, the agent drives it to green instead of waiting on a human: watch CI, read reviewer/gate comments, apply the fix, push, resolve the threads, repeat until the gate passes and checks are green. It never edits `baseline.json` to pass and never force-merges. Full `gh` playbook in [REFERENCE.md](REFERENCE.md).
+After opening a PR, the agent drives it to green instead of waiting on a human: watch CI, read reviewer/gate comments, apply the fix, ask the user before each push, resolve the threads opened by bots, repeat until the gate passes and checks are green. Threads opened by people are theirs to resolve. It never edits `baseline.json` to pass and never force-merges. Full `gh` playbook in [REFERENCE.md](REFERENCE.md).
 
 ## Setup
 

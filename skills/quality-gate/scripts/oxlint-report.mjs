@@ -29,12 +29,14 @@ if (process.argv[2] === "--selftest") {
 const out = process.argv[2] || "reports/oxlint.json";
 mkdirSync(dirname(out), { recursive: true });
 
-let raw = "{}";
+let raw;
 try {
-  raw = execFileSync("npx", ["oxlint", "--format=json"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
+  raw = execFileSync("npx", ["--yes", "oxlint@1.99.0", "--format=json"], { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
 } catch (err) {
   // oxlint exits != 0 when it finds problems; the JSON is still on stdout.
-  raw = err.stdout?.toString() || "{}";
+  // No stdout means it never ran: fail instead of reporting 0 violations as an improvement.
+  raw = err.stdout?.toString();
+  if (!raw) throw err;
 }
 
 const report = toEslint(raw);

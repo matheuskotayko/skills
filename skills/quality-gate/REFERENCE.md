@@ -39,11 +39,11 @@ The script collects `duplication` (jscpd), `largeFiles` (line count), and `depen
 
 `complexity` reuses the **lint report** — turn the cyclomatic rule on so violations land there. In eslint: `"complexity": ["warn", 10]` in your config (the script counts messages whose `ruleId` matches `complexityRule`, default `"complexity"`). In checkstyle: the `CyclomaticComplexity` module (the script counts `<error>` whose `source` mentions `Cyclomatic`). When `complexity` is active, those violations are **not** also counted by `lint` — otherwise one complex function would regress two metrics, and turning the rule on would regress lint by the whole backlog.
 
-`duplication` runs jscpd over every format it knows (markdown, json, xml…), so editing docs would move the code-duplication number. Restrict it with `duplicationFormats` (jscpd format names, e.g. `["typescript", "java"]` — not extensions) and exclude paths with `duplicationIgnore` (globs; jscpd ignores `exclude` and `.jscpdignore` here). `dependencies` uses madge, which only reads `.js` by default: a TS project needs a `.madgerc` with `{"fileExtensions": ["ts", "tsx"]}`, or it reports 0 cycles silently. jscpd and madge are pinned to a major version so a release can't shift the baseline under you.
+`duplication` runs jscpd over every format it knows (markdown, json, xml…), so editing docs would move the code-duplication number. Restrict it with `duplicationFormats` (jscpd format names, e.g. `["typescript", "java"]` — not extensions) and exclude paths with `duplicationIgnore` (globs; jscpd ignores `exclude` and `.jscpdignore` here). `dependencies` uses madge, which only reads `.js` by default: a TS project needs a `.madgerc` with `{"fileExtensions": ["ts", "tsx"]}`, or it reports 0 cycles silently. jscpd, madge and oxlint are pinned to an exact version so a release can't shift the baseline under you.
 
 `tolerances` (e.g. `{"duplication": 0.3, "coverage": 0.15}`) gives percentage metrics an **absolute-point** noise band: a change inside it is neither a regression nor an improvement, so the baseline still only advances on genuine improvement. Leave it unset for exact comparison.
 
-`dependencies` runs `npx madge --circular --json <root>` and counts the cycles — JS/TS only; it degrades to `null` elsewhere.
+`dependencies` runs madge (`--circular --json <root>`) and counts the cycles — JS/TS only; it degrades to `null` elsewhere.
 
 `benchmark` reads a bench report set in `reports.benchmark` and tracks **each named benchmark separately** (a single total would hide which one regressed and would shift whenever a bench is added). It understands JMH (`-rf json`), `vitest bench --outputJson`, tinybench results, and a plain `{"name": number}` object. Values are **time per op, lower is better**; if your tool reports throughput (ops/sec), set `"benchmarkHigherIsBetter": true`.
 
@@ -53,27 +53,29 @@ Because CI timing is noisy, benchmark is judged by **percent change against a to
 
 ### Node
 
+`npm exec --no --` runs the version your lockfile installed and fails if it is missing, instead of downloading the latest one.
+
 ```bash
 # coverage → coverage/coverage-summary.json  (reports.coverage)
-npx jest --coverage --coverageReporters=json-summary
-# or vitest: npx vitest run --coverage  (coverage.reporter: ['json-summary'])
+npm exec --no -- jest --coverage --coverageReporters=json-summary
+# or vitest: npm exec --no -- vitest run --coverage  (coverage.reporter: ['json-summary'])
 
 # lint (+ complexity) → reports/eslint.json  (reports.lint)
 # enable "complexity": ["warn", 10] in eslint config so complexity violations are counted
-npx eslint . -f json -o reports/eslint.json || true   # || true: don't abort collect on lint errors
+npm exec --no -- eslint . -f json -o reports/eslint.json || true   # || true: don't abort collect on lint errors
 # or oxlint: node oxlint-report.mjs reports/oxlint.json  (scripts/oxlint-report.mjs converts to eslint's shape)
 #   set "complexityRule": "eslint(complexity)" and enable complexity in .oxlintrc.json
 
 # security → reports/npm-audit.json  (reports.audit)
 npm audit --json > reports/npm-audit.json || true
 
-# dependencies: collected automatically via `npx madge --circular` — no report file needed
+# dependencies: collected automatically with madge — no report file needed
 
 # mutation (slow — own job) → reports/mutation/mutation.json  (reports.mutation)
-npx stryker run   # configure stryker's json reporter to reports/mutation/mutation.json
+npm exec --no -- stryker run   # configure stryker's json reporter to reports/mutation/mutation.json
 
 # benchmark (own job) → reports/bench.json  (reports.benchmark)
-npx vitest bench --outputJson=reports/bench.json     # or a tinybench script writing its results
+npm exec --no -- vitest bench --outputJson=reports/bench.json     # or a tinybench script writing its results
 ```
 
 ### Java / Maven
@@ -95,6 +97,22 @@ mvn -B jmh:benchmark -Djmh.rf=json -Djmh.rff=reports/bench.json
 
 Point `reports.coverage` at a `.json` (jest summary) or `.csv` (jacoco); `reports.lint` at `.json` (eslint) or `.xml` (checkstyle); `reports.mutation` at a stryker `.json` or pitest `.xml`. The script auto-detects by extension. The `security` metric is npm-audit-only; on non-Node projects drop `"security"` from `metrics` and use `osv-gate` below.
 
+### Ignoring an `npm audit` advisory — `securityIgnore`
+
+With `securityBlockLevel: "high"`, a vulnerability with no published fix blocks every PR. `securityIgnore` leaves that advisory out of the count for a limited time:
+
+```json
+"securityIgnore": [
+  {
+    "advisory": "GHSA-xxxx-xxxx-xxxx",
+    "until": "2026-06-30",
+    "reason": "No fixed version published; only reached through a dev dependency."
+  }
+]
+```
+
+All three fields are required, and `until` is `YYYY-MM-DD`, inclusive. An entry that is incomplete or past its date ignores nothing, so the vulnerability blocks again. A package leaves the count only if every advisory behind it is ignored. Adding an entry is a human decision: the agent proposes it and asks.
+
 ### Vulnerabilities on any stack — `osv-gate`
 
 [osv-scanner](https://google.github.io/osv-scanner/) reads lockfiles and SBOMs for npm, Maven, Gradle, pip, Go, Cargo and more, but exits non-zero on *any* finding. [`scripts/osv-gate.mjs`](scripts/osv-gate.mjs) applies a severity cut to its JSON report: **CVSS ≥ 7 (or unscored) blocks**, lower only warns. It's a pass/fail step, not a ratcheted metric — a known-vulnerable dependency must go, not merely "not get worse".
@@ -112,7 +130,7 @@ osv-scanner scan -L target/bom.json --format json > osv.json || true
 node osv-gate.mjs osv.json
 ```
 
-Justified exceptions go in `osv-scanner.toml` (`[[IgnoredVulns]]` with `reason` and `ignoreUntil`), passed via `--config`; osv-scanner drops them from the report. In CI, download a pinned release and verify it against `osv-scanner_SHA256SUMS` before running it.
+Justified exceptions to `osv-gate` go in `osv-scanner.toml` (`[[IgnoredVulns]]` with `reason` and `ignoreUntil`), passed via `--config`; osv-scanner drops them from the report. In CI, download a pinned release and verify it against `osv-scanner_SHA256SUMS` before running it.
 
 ### Other stacks (Python/Ruby/…)
 
@@ -171,8 +189,8 @@ jobs:
         with: { node-version: 22, cache: npm }
 
       - run: npm ci
-      - run: npx jest --coverage --coverageReporters=json-summary
-      - run: npx eslint . -f json -o reports/eslint.json || true
+      - run: npm exec --no -- jest --coverage --coverageReporters=json-summary
+      - run: npm exec --no -- eslint . -f json -o reports/eslint.json || true
       - run: npm audit --json > reports/npm-audit.json || true
 
       - run: node quality-gate.mjs collect
@@ -188,55 +206,68 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh pr comment "${{ github.event.pull_request.number }}" --body-file quality-gate-summary.md
 
-  # Protected main rejects a direct push from github-actions, so the baseline advances through
-  # its own PR, merged immediately. Needs "Allow GitHub Actions to create and approve pull
-  # requests" (Settings → Actions → General).
+  # Protected main rejects a direct push, so the baseline advances through its own PR. It is opened
+  # with a GitHub App token because a PR opened with GITHUB_TOKEN triggers no workflow: this way the
+  # required checks really run on it, and auto-merge waits for them. Setup below.
   advance-baseline:
     needs: gate
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      statuses: write
+    environment: baseline    # holds the App key; restrict it to main
+    permissions: {}          # everything goes through the App token
+    concurrency:
+      group: advance-baseline
+      cancel-in-progress: false
     steps:
-      # Current main, not this run's commit: with two quick merges the first run has already
-      # merged its baseline PR, and branching from the old commit opens this one in conflict.
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.BASELINE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BASELINE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      # Current main, not this run's commit: the baseline may have advanced since this run started.
+      # The App token is what makes the push below trigger the checks.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { ref: main }
+        with: { ref: main, token: "${{ steps.app.outputs.token }}" }
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 22 }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: metrics }
       - run: node quality-gate.mjs update
-      - env: { GH_TOKEN: "${{ github.token }}" }
+      - env: { GH_TOKEN: "${{ steps.app.outputs.token }}" }
         run: |
+          branch=ci/baseline
+          # A baseline PR still open was measured on an older main: merging it could demand a value
+          # main no longer has and block every PR. Deleting its branch closes it. Do this before the
+          # diff check, so it also happens when there is nothing new to advance.
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git push origin --delete "$branch"
+          fi
           git diff --quiet -- baseline.json && { echo "baseline unchanged"; exit 0; }
-          # run_attempt: a re-run keeps run_id; without it the push hits the previous attempt's branch
-          branch="ci/baseline-${{ github.run_id }}-${{ github.run_attempt }}"
           git config user.name github-actions
           git config user.email github-actions@github.com
           git switch -c "$branch"
-          git commit -am "chore(quality-gate): advance baseline"
+          git commit -m "chore(quality-gate): advance baseline" -- baseline.json
           git push origin "$branch"
-          # A PR opened with GITHUB_TOKEN triggers no workflow, so required checks would never
-          # report and the merge would hang. The commit only holds the baseline the gate just
-          # measured on main, so mark the required checks green here — one per required check
-          # name (in a monorepo: each area's gate, plus any other required job such as e2e).
-          for check in gate; do
-            gh api "repos/${{ github.repository }}/statuses/$(git rev-parse HEAD)" \
-              -f state=success -f context="$check" -f description="baseline measured by the gate"
-          done
           gh pr create --base main --head "$branch" --title "chore(quality-gate): advance baseline" \
             --body "Baseline advanced by run ${{ github.run_id }}."
-          gh pr merge "$branch" --squash --delete-branch
+          gh pr merge "$branch" --squash --auto
 ```
 
-`check` on the PR compares against the committed `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate` a **required status check** in the branch ruleset so the block is enforced — the `changes` job and the status step above exist so that requirement never deadlocks a docs-only PR or the baseline PR.
+`check` on the PR compares against the committed `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate` a **required status check** in the branch ruleset so the block is enforced; the `changes` job exists so that requirement never deadlocks a docs-only PR.
 
-**Only mark green what the baseline commit can't break.** The baseline PR changes nothing but `baseline.json`, so a status for each required check is honest there. List each required check in the loop by name; never post a blanket success, and never reuse this trick on a PR that touches code.
+**Setup for `advance-baseline`** (once per repo). On a private repo, rulesets, environments and auto-merge depend on the GitHub plan; check that yours includes them.
 
-**Monorepo:** one config + `baseline.json` per area (`frontend/qualitygate.config.json`…), one gate job per area, each uploading its own metrics artifact; `advance-baseline` needs all of them, runs `update` per area and commits every baseline in one PR.
+1. Create a GitHub App (Settings → Developer settings → GitHub Apps) with repository permissions **Contents: write** and **Pull requests: write**, no webhook, and install it on this repo only.
+2. Create an environment named `baseline`, limited to the `main` branch. Store the App's client ID there as the variable `BASELINE_APP_CLIENT_ID` and a generated private key as the secret `BASELINE_APP_PRIVATE_KEY`. As a plain repository secret, any branch that edits a workflow could read the key.
+3. Turn on **Allow auto-merge** (Settings → General).
+4. Confirm `gate` is a required check on `main`, with **Require branches to be up to date before merging** on, so a baseline measured on an older `main` can't merge while the next run is still measuring. Without a required check, `--auto` merges right away with nothing verified.
+5. Keep the App **off** the ruleset's bypass list, or its PR could skip the gate.
+
+If the ruleset requires approvals, the baseline PR waits for a person like any other. If its checks fail (a noisy metric, for example), it stays open: re-run or investigate it, never mark a check green by hand. Merging it triggers this workflow once more; `update` then finds nothing to change and no new PR is opened.
+
+**Monorepo:** one config + `baseline.json` per area (`frontend/qualitygate.config.json`…), one gate job per area (each a required check), each uploading its own metrics artifact; `advance-baseline` needs all of them, runs `update` per area and commits every baseline in one PR.
 
 ---
 
@@ -265,8 +296,8 @@ Why keep them out of the gate: the ratchet answers "did a metric get worse?"; a 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      - run: npx playwright install --with-deps
-      - run: npx playwright test     # or cypress; Java: REST-assured / testcontainers
+      - run: npm exec --no -- playwright install --with-deps
+      - run: npm exec --no -- playwright test     # or cypress; Java: REST-assured / testcontainers
 ```
 
 Visual-regression (screenshot diffing via Playwright snapshots or Percy) is the same shape — a pass/fail job, not a gate metric. Keep e2e off the fast PR path if it's slow; run it as its own required job so a red run still blocks merge.
@@ -281,20 +312,33 @@ After opening the PR, drive it to green — this is the "babysitting" half. Loop
 gh pr checks <pr>                         # wait for CI; see which checks fail
 gh pr view <pr> --json comments,reviews   # read reviewer + gate feedback
 # ... apply the fix in code, then:
-git commit -am "fix: address gate/review" && git push
+git commit -am "fix: address gate/review"
+# show the user the diff and ask; push only after they confirm, every round
+git push
 ```
 
-Resolve review threads after fixing (GraphQL — REST can't resolve threads):
+After fixing, resolve only the threads **opened by a bot**. A thread opened by a person is theirs to resolve: reply with what changed and leave it open. List the unresolved threads opened by bots (GraphQL — REST can't resolve threads):
+
+```bash
+gh api graphql --paginate -F owner=<owner> -F repo=<repo> -F pr=<pr> -f query='
+  query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
+    reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(first:1){nodes{author{__typename login} body}}}}}}}' \
+  --jq '.data.repository.pullRequest.reviewThreads.nodes[]
+    | select(.isResolved | not) | select(.comments.nodes[0].author.__typename == "Bot")
+    | {id, author: .comments.nodes[0].author.login, body: .comments.nodes[0].body}'
+```
+
+Then resolve each one:
 
 ```bash
 gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id=<threadId>
 ```
 
-Get unresolved thread ids with `gh api graphql` on `pullRequest.reviewThreads`.
-
 **Stop rules — never break these:**
 - Never edit `baseline.json` to make the gate pass. Fix the code, not the bar.
-- Never force-merge or bypass required checks.
+- Never push without the user's confirmation.
+- Never resolve a thread opened by a person.
+- Never force-merge, bypass required checks, or set a check's status by hand.
 - If a metric genuinely must move the wrong way (rare, architectural), stop and ask the human — do not decide it yourself.
 - If the fix loops without converging (~3 rounds), stop and report what's stuck.
 
@@ -328,4 +372,4 @@ node quality-gate.mjs collect --preset=lite   # five fundamentals; --preset=full
 
 Benchmark rows report a **percent** delta (absolute nanoseconds aren't readable at a glance) and mark in-band noise as ➖.
 
-Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
+Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
