@@ -183,7 +183,7 @@ MEDIUM is the default because of the last row: each finding that isn't a real pr
 
 ### Secrets — `secret-scan`
 
-Copy `secret-scan.mjs` from the [secret-scan](../secret-scan/SKILL.md) skill next to the gate. Any secret in the tree blocks, new or old. Run it locally first and deal with what it finds, or every PR will block. To accept a fake value, change `ALLOW_RE` in a PR of its own: a PR is judged by the target branch's copy. It skips lines with words like `example` or `sample`, even if a real key is on them. History (`--git`) is left out of CI, since an old leak would block forever; run it by hand.
+Copy `secret-scan.mjs` from the [secret-scan](../secret-scan/SKILL.md) skill next to the gate. Any secret in the tree blocks, new or old. Run it locally first and deal with what it finds, or every PR will block. To accept a fake value, put `secret-scan:ignore` and the reason in a comment on that line; `suppressions` counts it. It skips lines with words like `example` or `sample`, even if a real key is on them. History (`--git`) is left out of CI, since an old leak would block forever; run it by hand.
 
 ### Other stacks (Python/Ruby/…)
 

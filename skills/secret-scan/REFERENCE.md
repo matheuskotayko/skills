@@ -32,7 +32,7 @@ Three layers already suppress noise:
 - **Placeholder values** — lines matching `example`, `your-…`, `changeme`, `<...>`, `xxxx`, `dummy`, `sample`, `redacted` are ignored.
 - **Env lookups** — `process.env`, `import.meta.env`, `getenv`, `os.environ`, `${…}` are not secrets (that's the *right* way to hold one).
 
-Still noisy? A password in a **test fixture** (`application-test.yml`, `*.test.*`) is reported because a real secret can hide there too — verify it's fake, then add its path/value to the allowlist regex (`ALLOW_RE`) or exclude the file. Never blanket-ignore whole `test/` trees; that's where leaked staging creds love to hide.
+Still noisy? A password in a **test fixture** (`application-test.yml`, `*.test.*`) is reported because a real secret can hide there too — verify it's fake, then mark the line with a comment and the reason: `// secret-scan:ignore test fixture`. `quality-gate` counts each marker as a suppression, so a new one shows up in the PR. For a whole class of placeholders, extend `ALLOW_RE`. Never blanket-ignore whole `test/` trees; that's where leaked staging creds love to hide.
 
 ---
 

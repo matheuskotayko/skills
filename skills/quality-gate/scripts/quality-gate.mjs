@@ -122,7 +122,7 @@ function countLargeFiles(cfg) {
 
 // Silencing a tool lowers `lint` or hides a finding without fixing it, so each one is counted.
 // ponytail: plain text match, so a mention inside a string counts too. Harmless for a ratchet.
-const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosem(?:grep)?\b|\b(?:istanbul|c8|v8) ignore\b/g;
+const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bsecret-scan:ignore\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosem(?:grep)?\b|\b(?:istanbul|c8|v8) ignore\b/g;
 // `.only` is here because it skips every other test in the file.
 const SKIPPED_TEST = /\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|skipIf|only|todo|fixme)\b|\bx(?:it|test|describe)\s*\(|@(?:Disabled|Ignore)\b|\bpytest\.mark\.skip|\bunittest\.skip/g;
 export const countSuppressions = (text) => (text.match(SUPPRESSION) || []).length;
