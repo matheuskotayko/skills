@@ -14,6 +14,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 ### Changed
 - `quality-gate`:
   - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
+  - Babysitting asks before each push and resolves only threads opened by bots.
 
 ### Fixed
 - `quality-gate`:

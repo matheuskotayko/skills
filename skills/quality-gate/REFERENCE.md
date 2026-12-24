@@ -310,20 +310,33 @@ After opening the PR, drive it to green — this is the "babysitting" half. Loop
 gh pr checks <pr>                         # wait for CI; see which checks fail
 gh pr view <pr> --json comments,reviews   # read reviewer + gate feedback
 # ... apply the fix in code, then:
-git commit -am "fix: address gate/review" && git push
+git commit -am "fix: address gate/review"
+# show the user the diff and ask; push only after they confirm, every round
+git push
 ```
 
-Resolve review threads after fixing (GraphQL — REST can't resolve threads):
+After fixing, resolve only the threads **opened by a bot**. A thread opened by a person is theirs to resolve: reply with what changed and leave it open. List the unresolved threads opened by bots (GraphQL — REST can't resolve threads):
+
+```bash
+gh api graphql --paginate -F owner=<owner> -F repo=<repo> -F pr=<pr> -f query='
+  query($owner:String!,$repo:String!,$pr:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
+    reviewThreads(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{id isResolved comments(first:1){nodes{author{__typename login} body}}}}}}}' \
+  --jq '.data.repository.pullRequest.reviewThreads.nodes[]
+    | select(.isResolved | not) | select(.comments.nodes[0].author.__typename == "Bot")
+    | {id, author: .comments.nodes[0].author.login, body: .comments.nodes[0].body}'
+```
+
+Then resolve each one:
 
 ```bash
 gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id=<threadId>
 ```
 
-Get unresolved thread ids with `gh api graphql` on `pullRequest.reviewThreads`.
-
 **Stop rules — never break these:**
 - Never edit `baseline.json` to make the gate pass. Fix the code, not the bar.
-- Never force-merge or bypass required checks.
+- Never push without the user's confirmation.
+- Never resolve a thread opened by a person.
+- Never force-merge, bypass required checks, or set a check's status by hand.
 - If a metric genuinely must move the wrong way (rare, architectural), stop and ask the human — do not decide it yourself.
 - If the fix loops without converging (~3 rounds), stop and report what's stuck.
 
