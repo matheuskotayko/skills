@@ -7,17 +7,21 @@
 //   collect   build metrics.json from the current tree + tool reports
 //   check     compare metrics.json against baseline.json; exit 1 on any regression
 //   update    rewrite baseline.json with the improved values (run on merge to main)
+//   guard     on a PR, exit 1 if it changes the ruler (baseline, config, gate, CI) without approval
 //   --selftest run inline asserts and exit
 //
+//   --base=<ref>        (collect, check) read config and baseline from that git ref, so a PR is
+//                       judged by the target branch's ruler and not by the one it brings
+//   --ruler-approved    with --base: a person approved the ruler change, use the PR's copy
 //   --preset=lite|full  pick which metrics run without editing the config:
 //                       lite = the five fundamentals, full = everything.
 //                       An explicit `metrics` list in the config always wins.
 //
 // Config: qualitygate.config.json (see qualitygate.config.example.json).
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdtempSync, rmSync, appendFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
@@ -32,6 +36,8 @@ const DIRECTION = {
   complexity: "lower_is_better",   // functions over the cyclomatic limit
   dependencies: "lower_is_better", // circular dependency count
   mutation: "higher_is_better",    // mutation score % (killed mutants)
+  suppressions: "lower_is_better", // comments/annotations that silence a tool
+  skippedTests: "lower_is_better", // tests that exist but don't run
 };
 
 // --- presets -----------------------------------------------------------------
@@ -50,39 +56,77 @@ const round = (n) => Math.round(n * 100) / 100;
 // round() would flatten to 0.
 const sig = (n, digits = 4) => Number(Number(n).toPrecision(digits));
 
-function loadConfig(path = "qualitygate.config.json") {
-  if (!existsSync(path)) {
+function git(...args) {
+  return execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+}
+
+// Read a ruler file (config or baseline) from git ref `base`, or from the working tree without one.
+// An unknown ref stops the gate. A file the ref doesn't have means the PR is the one adopting the
+// gate: there is no ruler to protect yet, so its own copy is used. null = exists nowhere.
+function readRuler(path, base) {
+  if (base) {
+    try {
+      git("rev-parse", "--verify", "--quiet", `${base}^{commit}`);
+    } catch {
+      console.error(`--base: unknown git ref: ${base}`);
+      process.exit(2);
+    }
+    // ls-tree separates "not there" from a failed read; both paths are relative to the cwd
+    if (git("ls-tree", "--name-only", base, "--", path).trim()) return JSON.parse(git("show", `${base}:./${path}`));
+    console.warn(`${path} is not in ${base}: using the working tree copy`);
+  }
+  return existsSync(path) ? readJSON(path) : null;
+}
+
+function loadConfig(path = "qualitygate.config.json", base) {
+  const cfg = readRuler(path, base);
+  if (!cfg) {
     console.error(`config not found: ${path} (see qualitygate.config.example.json)`);
     process.exit(2);
   }
-  return readJSON(path);
+  return cfg;
 }
 
-// Count files whose line count exceeds cfg.maxFileLines, honoring include/exclude globs.
-function countLargeFiles(cfg) {
+// Text of every source file under cfg.root, honoring exclude names and includeExt.
+function* sourceFiles(cfg) {
   const root = cfg.root || ".";
-  const max = cfg.maxFileLines || 300;
   const exclude = (cfg.exclude || ["node_modules", ".git", "dist", "build", "target", "coverage"]);
   const include = cfg.includeExt || [".js", ".jsx", ".ts", ".tsx", ".java", ".py", ".rb"];
   if (!existsSync(root)) {
     console.error(`config.root does not exist: ${root}`);
     process.exit(2);
   }
-  let count = 0;
-  const walk = (dir) => {
+  const walk = function* (dir) {
     for (const name of readdirSync(dir)) {
       if (exclude.includes(name)) continue;
       const full = join(dir, name);
-      const st = statSync(full);
-      if (st.isDirectory()) walk(full);
-      else if (include.some((e) => name.endsWith(e))) {
-        const lines = readFileSync(full, "utf8").split("\n").length;
-        if (lines > max) count++;
-      }
+      if (statSync(full).isDirectory()) yield* walk(full);
+      else if (include.some((e) => name.endsWith(e))) yield readFileSync(full, "utf8");
     }
   };
-  walk(root);
+  yield* walk(root);
+}
+
+// Count files whose line count exceeds cfg.maxFileLines.
+function countLargeFiles(cfg) {
+  const max = cfg.maxFileLines || 300;
+  let count = 0;
+  for (const text of sourceFiles(cfg)) if (text.split("\n").length > max) count++;
   return count;
+}
+
+// Silencing a tool lowers `lint` or hides a finding without fixing it, so each one is counted.
+// ponytail: plain text match, so a mention inside a string counts too. Harmless for a ratchet.
+const SUPPRESSION = /\b(?:eslint|oxlint)-disable|\/\*\s*eslint\s|\bjscpd:ignore-start\b|\bbiome-ignore\b|@ts-(?:ignore|expect-error|nocheck)\b|@SuppressWarnings\b|@SuppressFBWarnings\b|\bNOSONAR\b|\bNOPMD\b|CHECKSTYLE:OFF|#\s*noqa\b|#\s*type:\s*ignore\b|\bpylint:\s*disable\b|\brubocop:disable\b|\bnosemgrep\b|\b(?:istanbul|c8|v8) ignore\b/g;
+// `.only` is here because it skips every other test in the file.
+const SKIPPED_TEST = /\b(?:it|test|describe|suite)(?:\.\w+)*\.(?:skip|skipIf|only|todo|fixme)\b|\bx(?:it|test|describe)\s*\(|@(?:Disabled|Ignore)\b|\bpytest\.mark\.skip|\bunittest\.skip/g;
+export const countSuppressions = (text) => (text.match(SUPPRESSION) || []).length;
+export const countSkippedTests = (text) => (text.match(SKIPPED_TEST) || []).length;
+
+function sumSources(cfg, count) {
+  let total = 0;
+  for (const text of sourceFiles(cfg)) total += count(text);
+  return total;
 }
 
 // Run jscpd and read its json report for the duplication percentage.
@@ -363,6 +407,8 @@ function collect(cfg, preset) {
   if (active.includes("duplication")) metrics.duplication = collectDuplication(cfg);
   if (active.includes("lint")) metrics.lint = collectLint(cfg, active.includes("complexity"));
   if (active.includes("largeFiles")) metrics.largeFiles = countLargeFiles(cfg);
+  if (active.includes("suppressions")) metrics.suppressions = sumSources(cfg, countSuppressions);
+  if (active.includes("skippedTests")) metrics.skippedTests = sumSources(cfg, countSkippedTests);
   if (active.includes("complexity")) metrics.complexity = collectComplexity(cfg);
   if (active.includes("dependencies")) metrics.dependencies = collectDependencies(cfg);
   if (active.includes("mutation")) metrics.mutation = collectMutation(cfg);
@@ -410,12 +456,16 @@ export function compareBenchmarks(base = {}, cur = {}, opts = {}) {
 
 // --- comparison (the ratchet) ------------------------------------------------
 // Returns { regressions, improvements, warnings, nextBaseline, rows }.
+// opts.active: metrics that must be present. One with a baseline value and no current value blocks,
+// otherwise deleting the report would be enough to get past the gate.
 // `rows` is every active metric (base/cur/delta/status) for the summary table.
 function compare(baseline, current, opts = {}) {
   const b = baseline.metrics || {};
   const c = current.metrics || {};
   const regressions = [], improvements = [], warnings = [], rows = [];
   const nextBaseline = { ...b };
+  const isMissing = (key) => b[key] != null && c[key] == null && (c[key] === null || opts.active?.includes(key));
+  const missing = (key) => regressions.push({ key, base: b[key], cur: null, missing: true });
 
   for (const [key, dir] of Object.entries(DIRECTION)) {
     const cur = c[key], base = b[key];
@@ -440,7 +490,8 @@ function compare(baseline, current, opts = {}) {
       nextBaseline[key] = cur;
       status = "absent";
     } else {
-      status = "absent"; // measured before, missing now — can't judge
+      status = "absent"; // measured before, not part of this run
+      if (isMissing(key)) { missing(key); status = "regress"; }
     }
     const delta = (cur != null && base != null) ? round(cur - base) : null;
     rows.push({ label: key, base, cur, delta, status });
@@ -449,7 +500,14 @@ function compare(baseline, current, opts = {}) {
   // security: critical > 0 always blocks; high > 0 warns. Not ratcheted.
   // cfg.securityBlockLevel: "high" makes high block too (same cut as CVSS >= 7). Unset keeps the
   // default: critical blocks, high only warns.
+  // Counts aren't ratcheted, but the first ones are recorded: they mark the metric as in use, so a
+  // report that disappears later blocks.
+  if (isMissing("security")) {
+    missing("security");
+    rows.push({ label: "security", base: null, cur: null, delta: null, status: "regress" });
+  }
   if (c.security) {
+    nextBaseline.security ??= c.security;
     const highBlocks = opts.securityBlockLevel === "high";
     if (c.security.critical > 0)
       regressions.push({ key: "security.critical", base: 0, cur: c.security.critical });
@@ -461,6 +519,10 @@ function compare(baseline, current, opts = {}) {
   }
 
   // benchmark: per-named-bench, percentage change against a tolerance band.
+  if (isMissing("benchmark")) {
+    missing("benchmark");
+    rows.push({ label: "benchmark", base: null, cur: null, delta: null, status: "regress" });
+  }
   if (c.benchmark) {
     const r = compareBenchmarks(b.benchmark, c.benchmark, opts.benchmark);
     regressions.push(...r.regressions);
@@ -471,7 +533,15 @@ function compare(baseline, current, opts = {}) {
   return { regressions, improvements, warnings, nextBaseline, rows };
 }
 
-function markdownSummary({ regressions, improvements, warnings, rows }) {
+// Where each metric comes from, to say what is missing.
+const REPORT = { coverage: "coverage", lint: "lint", complexity: "lint", mutation: "mutation", benchmark: "benchmark", security: "audit" };
+function missingSource(key, cfg) {
+  const report = REPORT[key];
+  if (report) return `report \`reports.${report}\` (${[cfg.reports?.[report] ?? "not set"].flat().join(", ")}) not found or not readable`;
+  return { duplication: "jscpd did not run", dependencies: "madge did not run" }[key] ?? "not collected";
+}
+
+function markdownSummary({ regressions, improvements, warnings, rows }, { cfg = {}, deletedTests = [] } = {}) {
   const ICON = { regress: "❌", improve: "✅", same: "➖", warn: "⚠️", absent: "·" };
   const fmt = (v, unit) => (v == null ? "—" : unit ? `${v} ${unit}` : String(v));
   const fmtDelta = (r) => {
@@ -488,10 +558,67 @@ function markdownSummary({ regressions, improvements, warnings, rows }) {
   for (const r of rows)
     md += `| ${r.label} | ${fmt(r.base, r.unit)} | ${fmt(r.cur, r.unit)} | ${fmtDelta(r)} | ${ICON[r.status] || ""} |\n`;
 
+  for (const r of regressions.filter((x) => x.missing))
+    md += `\n> ❌ ${r.key} has a baseline but no value in this run: ${missingSource(r.key, cfg)}.\n`;
   const improved = improvements.length;
   if (improved) md += `\n_🎉 ${improved} metric${improved > 1 ? "s" : ""} improved — ratchet advances on merge._\n`;
   if (warnings.length) md += `\n> ⚠️ ${warnings.map((w) => `${w.key}: ${w.cur}`).join(", ")} (warning, not blocking)\n`;
+  if (deletedTests.length) md += `\n> ⚠️ Test files deleted (warning, not blocking): ${deletedTests.map((f) => `\`${f}\``).join(", ")}\n`;
   return md;
+}
+
+const TEST_FILE = /(?:^|\/)(?:__tests__|tests?|specs?|e2e)\/|\.(?:test|spec)\.\w+$|Tests?\.(?:java|kt)$|(?:^|\/)test_[^/]*\.py$|_(?:test|spec)\.\w+$/;
+export const isTestFile = (path) => TEST_FILE.test(path);
+
+// Test files the PR removes. A moved file is a rename, not a deletion.
+function deletedTestFiles(base) {
+  return git("diff", "-M", "--diff-filter=D", "--name-only", `${base}...HEAD`).split("\n").filter(isTestFile);
+}
+
+// --- guard: who may change the ruler -----------------------------------------
+// Always protected; cfg.protectedPaths adds to it. "dir/" = everything inside; no slash = that file
+// name in any folder; anything else = that exact path from the repo root.
+const PROTECTED = [
+  "baseline.json", "qualitygate.config.json", "quality-gate.mjs", "osv-gate.mjs", "oxlint-report.mjs",
+  "osv-scanner.toml", "CODEOWNERS", ".github/",
+  // read from the PR's tree by the tools behind a metric; each can lower it without touching code
+  ".madgerc", ".jscpd.json", "eslint-suppressions.json",
+];
+const isProtected = (path, list) => list.some((p) =>
+  p.endsWith("/") ? path.startsWith(p) : p.includes("/") ? path === p : basename(path) === p);
+
+// Pure decision. pr = the event's pull_request, files/reviews = GitHub API lists (reviews oldest first).
+export function judgeGuard({ pr, sender, files, reviews, cfg = {} }) {
+  if (files.length !== pr.changed_files) return { ok: false, reason: `read ${files.length} of ${pr.changed_files} changed files` };
+  const list = [...PROTECTED, ...(cfg.protectedPaths || [])];
+  const paths = files.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean));
+  const touched = paths.filter((p) => isProtected(p, list));
+  if (!touched.length) return { ok: true, reason: "the ruler was not changed" };
+
+  // The baseline PR: opened by the App, and the push being judged came from the App too.
+  const bot = cfg.baselineBot;
+  if (bot && pr.user.login === bot && sender === bot && paths.every((p) => basename(p) === "baseline.json"))
+    return { ok: true, reason: `baseline advanced by ${bot}` };
+
+  // Latest verdict per person, on the commit being judged. A plain comment doesn't change a verdict.
+  const verdict = {};
+  for (const r of reviews) if (r.state !== "COMMENTED") verdict[r.user?.login] = r;
+  const approver = (cfg.rulerApprovers || []).find((who) =>
+    who !== pr.user.login && verdict[who]?.state === "APPROVED" && verdict[who].commit_id === pr.head.sha);
+  if (approver) return { ok: true, approved: true, reason: `ruler change approved by ${approver}` };
+  const who = (cfg.rulerApprovers || []).filter((x) => x !== pr.user.login).join(", ") || "nobody (set rulerApprovers)";
+  return { ok: false, reason: `changes the ruler (${touched.join(", ")}) without approval of the latest commit. Can approve: ${who}` };
+}
+
+function cmdGuard(cfg) {
+  const { pull_request: pr, sender, repository } = readJSON(process.env.GITHUB_EVENT_PATH);
+  const list = (what) => JSON.parse(execFileSync("gh",
+    ["api", "--paginate", "--slurp", `repos/${repository.full_name}/pulls/${pr.number}/${what}?per_page=100`],
+    { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).flat();
+  const result = judgeGuard({ pr, sender: sender.login, files: list("files"), reviews: list("reviews"), cfg });
+  console.log(`guard: ${result.ok ? "OK" : "BLOCKED"}: ${result.reason}`);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `approved=${result.approved === true}\n`);
+  if (!result.ok) process.exit(1);
 }
 
 // --- commands ----------------------------------------------------------------
@@ -512,14 +639,15 @@ function cmdCollect(cfg, preset, out = "metrics.json") {
   console.log(`wrote ${out}`);
 }
 
-function cmdCheck(cfg, preset, baselinePath = "baseline.json", metricsPath = "metrics.json") {
-  if (!existsSync(baselinePath)) {
+function cmdCheck(cfg, preset, { base, approved } = {}, baselinePath = "baseline.json", metricsPath = "metrics.json") {
+  const baseline = readRuler(baselinePath, approved ? undefined : base);
+  if (!baseline) {
     console.error(`no ${baselinePath} — run \`collect\` then commit it as the baseline first`);
     process.exit(2);
   }
   const metrics = existsSync(metricsPath) ? readJSON(metricsPath) : collect(cfg, preset);
-  const result = compare(readJSON(baselinePath), metrics, compareOpts(cfg));
-  const md = markdownSummary(result);
+  const result = compare(baseline, metrics, { ...compareOpts(cfg), active: activeMetrics(cfg, preset) });
+  const md = markdownSummary(result, { cfg, deletedTests: base ? deletedTestFiles(base) : [] });
   console.log(md);
   const summaryFile = cfg.summaryFile || "quality-gate-summary.md";
   writeFileSync(summaryFile, md);
@@ -565,9 +693,23 @@ function selftest() {
   assert(r.regressions.some((x) => x.key === "security.critical"), "critical vuln must block");
   assert(r.warnings.some((x) => x.key === "security.high"), "high vuln must warn, not block");
 
-  // (e) absent metric never counts as regression or improvement
-  r = compare(base, { metrics: { ...base.metrics, coverage: null } });
-  assert(!r.regressions.some((x) => x.key === "coverage"), "absent metric must not regress");
+  // (e) a metric with a baseline that comes back empty blocks and keeps its baseline
+  for (const key of ["coverage", "security", "benchmark"]) {
+    const had = { metrics: { ...base.metrics, benchmark: { a: 1 } } };
+    r = compare(had, { metrics: { ...had.metrics, [key]: null } });
+    assert(r.regressions.length === 1 && r.regressions[0].key === key, `${key}: a missing report must block`);
+    assert(r.nextBaseline[key] === had.metrics[key], `${key}: a missing report must keep the baseline`);
+    r = compare(had, { metrics: { ...had.metrics, [key]: undefined } }, { active: [key] });
+    assert(r.regressions.length === 1, `${key}: an active metric that was not collected must block`);
+    r = compare(had, { metrics: { ...had.metrics, [key]: undefined } }, { active: [] });
+    assert(r.regressions.length === 0, `${key}: a metric that is off must not block`);
+  }
+  r = compare({ metrics: {} }, { metrics: { coverage: null, security: null, benchmark: null } });
+  assert(r.regressions.length === 0, "a metric that never had a value must not block");
+  r = compare({ metrics: {} }, { metrics: { security: { critical: 0, high: 1 } } });
+  assert(r.nextBaseline.security.high === 1, "security: first counts are recorded");
+  const lost = compare(base, { metrics: { ...base.metrics, coverage: null } });
+  assert(markdownSummary(lost, { cfg: { reports: { coverage: ["a.csv", "b.csv"] } } }).includes("(a.csv, b.csv)"), "summary names the missing report");
 
   // (f) complexity rise → regression; dependencies rise → regression
   r = compare(base, { metrics: { ...base.metrics, complexity: 15 } });
@@ -721,6 +863,38 @@ function selftest() {
   assert(!active({ ...entry, reason: "" }), "securityIgnore: reason is required");
   assert(!active({ ...entry, advisory: "" }), "securityIgnore: advisory is required");
 
+  // (l8) signals of working around the gate
+  assert(countSuppressions("// eslint-disable-next-line x\n// @ts-ignore\n@SuppressWarnings(\"all\")\nx = 1  # noqa: E501") === 4, "suppressions are counted");
+  assert(countSuppressions('/* eslint no-var: "off" */\n/* jscpd:ignore-start */') === 2, "inline rule config and ignored blocks are counted");
+  assert(countSuppressions("const disabled = eslint;") === 0, "ordinary code is not a suppression");
+  assert(countSkippedTests("it.skip('a'); test.concurrent.only('b'); xit('c'); @Disabled\nvoid d() {}") === 4, "skipped tests are counted");
+  assert(countSkippedTests("list.stream().skip(1); exit(0); it('runs')") === 0, "ordinary code is not a skipped test");
+  assert(["src/a.test.ts", "src/test/java/FooTest.java", "tests/test_a.py", "a_test.go"].every(isTestFile), "test files are recognized");
+  assert(!["src/latest.ts", "src/contest/a.ts", "Attest.java"].some(isTestFile), "ordinary files are not tests");
+
+  // (l9) guard: the ruler only changes with approval from someone else, on the latest commit
+  const gcfg = { rulerApprovers: ["ana", "rui"], baselineBot: "gate[bot]", protectedPaths: ["web/eslint.config.js"] };
+  const review = (login, state, commit_id = "s2") => ({ user: { login }, state, commit_id });
+  const guard = (files, reviews = [], author = "rui", sender = author, extra = {}) => judgeGuard({
+    pr: { user: { login: author }, head: { sha: "s2" }, changed_files: files.length, ...extra }, sender, reviews, cfg: gcfg,
+    files: files.map((f) => (typeof f === "string" ? { filename: f } : f)),
+  }).ok;
+  assert(guard(["src/a.ts"]), "guard: code only passes");
+  for (const f of ["baseline.json", "web/baseline.json", "tools/quality-gate.mjs", ".github/workflows/new.yml", "web/eslint.config.js", "web/.madgerc", "eslint-suppressions.json"])
+    assert(!guard(["src/a.ts", f]), `guard: ${f} needs approval`);
+  assert(!guard([{ filename: "old.json", previous_filename: "baseline.json" }]), "guard: renaming a ruler file away needs approval");
+  assert(!guard(["src/a.ts"], [], "rui", "rui", { changed_files: 5000 }), "guard: a truncated file list blocks");
+  const change = ["baseline.json"];
+  assert(guard(change, [review("ana", "APPROVED")]), "guard: approved by someone else passes");
+  assert(guard(change, [review("ana", "APPROVED"), review("ana", "COMMENTED")]), "guard: a later comment keeps the approval");
+  assert(!guard(change, [review("ana", "APPROVED", "s1")]), "guard: approval of an older commit doesn't count");
+  assert(!guard(change, [review("ana", "APPROVED"), review("ana", "CHANGES_REQUESTED")]), "guard: the latest verdict wins");
+  assert(!guard(change, [review("rui", "APPROVED")]), "guard: the author can't approve");
+  assert(!guard(change, [review("bob", "APPROVED")]), "guard: only listed people can approve");
+  assert(guard(change, [], "gate[bot]"), "guard: the App's baseline PR passes");
+  assert(!guard(change, [], "gate[bot]", "rui"), "guard: someone else's push to the App's PR blocks");
+  assert(!guard(["baseline.json", "src/a.ts"], [], "gate[bot]"), "guard: the App may only change the baseline");
+
   // (l7) an update with nothing new leaves the baseline file untouched
   const dir = mkdtempSync(join(tmpdir(), "quality-gate-"));
   const [bp, mp] = [join(dir, "baseline.json"), join(dir, "metrics.json")];
@@ -747,12 +921,18 @@ const [cmd, ...rest] = process.argv.slice(2);
 if (process.argv.includes("--selftest")) { selftest(); process.exit(0); }
 const cfgPath = rest.find((a) => a.startsWith("--config="))?.split("=")[1] || "qualitygate.config.json";
 const preset = rest.find((a) => a.startsWith("--preset="))?.split("=")[1];
+const baseArg = rest.find((a) => a.startsWith("--base="));
+const base = baseArg?.slice("--base=".length);
+if (baseArg && !base) { console.error("--base needs a git ref"); process.exit(2); } // an empty variable in CI must not turn it off
+const approved = rest.includes("--ruler-approved");
+const config = () => loadConfig(cfgPath, approved ? undefined : base);
 
 switch (cmd) {
-  case "collect": cmdCollect(loadConfig(cfgPath), preset); break;
-  case "check": cmdCheck(loadConfig(cfgPath), preset); break;
+  case "collect": cmdCollect(config(), preset); break;
+  case "check": cmdCheck(config(), preset, { base, approved }); break;
   case "update": cmdUpdate(loadConfig(cfgPath), preset); break;
+  case "guard": cmdGuard(config()); break;
   default:
-    console.error("usage: quality-gate.mjs <collect|check|update> [--config=path] [--preset=lite|full] | --selftest");
+    console.error("usage: quality-gate.mjs <collect|check|update|guard> [--config=path] [--preset=lite|full] [--base=ref [--ruler-approved]] | --selftest");
     process.exit(2);
 }

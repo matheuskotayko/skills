@@ -5,6 +5,9 @@
   "includeExt": [".js", ".jsx", ".ts", ".tsx", ".java", ".py", ".rb"],
   "exclude": ["node_modules", ".git", "dist", "build", "target", "coverage"],
   "securityIgnore": [],
+  "rulerApprovers": [],
+  "protectedPaths": [],
+  "baselineBot": "",
   "reports": {
     "coverage": "coverage/coverage-summary.json",
     "lint": "reports/eslint.json",

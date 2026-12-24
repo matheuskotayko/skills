@@ -19,21 +19,23 @@ The ratchet method is stack-agnostic — the comparator only reads numbers. What
     "complexity": 12,
     "dependencies": 3,
     "mutation": 60,
+    "suppressions": 14,
+    "skippedTests": 2,
     "benchmark": { "parseInvoice": 1.2, "renderTable": 45 },
     "security": { "critical": 0, "high": 0 }
   }
 }
 ```
 
-Directions are fixed in the script, not the file: `coverage` and `mutation` higher-is-better; `duplication`, `lint`, `largeFiles`, `complexity`, `dependencies` lower-is-better; `security.critical` blocks, `security.high` warns; `benchmark` is per-named-bench, lower-is-better (time per op) within a tolerance band. `complexity` is the count of functions over the cyclomatic limit; `dependencies` is the count of circular dependency cycles; `mutation` is the mutation score % (killed / valid mutants). A metric set to `null` (no report found) is skipped — never a regression, never an improvement.
+Directions are fixed in the script, not the file: `coverage` and `mutation` higher-is-better; `duplication`, `lint`, `largeFiles`, `complexity`, `dependencies` lower-is-better; `security.critical` blocks, `security.high` warns; `benchmark` is per-named-bench, lower-is-better (time per op) within a tolerance band. `complexity` is the count of functions over the cyclomatic limit; `dependencies` is the count of circular dependency cycles; `mutation` is the mutation score % (killed / valid mutants). `suppressions` and `skippedTests` are lower-is-better counts. An active metric that has a baseline and comes back `null` (no report found) blocks; without a baseline it is skipped. `security` counts are recorded once, only to mark the metric as in use.
 
-**Lite or full.** One engine; how much runs is a choice. `--preset=lite` enables the five fundamentals (coverage, duplication, lint, largeFiles, security); `--preset=full` (the default) adds complexity, dependencies, and mutation. `qualitygate.lite.config.example.json` is the same lite set as a committed config. Resolution order: an explicit `metrics` list in the config > `--preset` > full. Start lite on a legacy project, graduate as it matures — mutation last (slow, and only meaningful with a solid suite).
+**Lite or full.** One engine; how much runs is a choice. `--preset=lite` enables the five fundamentals (coverage, duplication, lint, largeFiles, security); `--preset=full` (the default) adds complexity, dependencies, mutation, suppressions, skippedTests, and benchmark. `qualitygate.lite.config.example.json` is the same lite set as a committed config. Resolution order: an explicit `metrics` list in the config > `--preset` > full. Start lite on a legacy project, graduate as it matures — mutation last (slow, and only meaningful with a solid suite).
 
 ---
 
 ## 2. Collection per stack
 
-The script collects `duplication` (jscpd), `largeFiles` (line count), and `dependencies` (madge) itself. For `coverage`, `lint`, `complexity`, `mutation`, and `security` it reads a report file whose path you set in `reports.*`. Generate those reports before running `collect`.
+The script collects `duplication` (jscpd), `largeFiles` (line count), `suppressions` and `skippedTests` (text search), and `dependencies` (madge) itself. For `coverage`, `lint`, `complexity`, `mutation`, and `security` it reads a report file whose path you set in `reports.*`. Generate those reports before running `collect`.
 
 `reports.coverage` and `reports.lint` also accept a **list of paths** — one report per module in a multi-module build (Maven modules, monorepo packages). Missing files are skipped; jacoco CSVs are summed by instruction count and jest summaries by covered/total lines, so a big module weighs more than a small one (don't mix formats in one list); lint counts are summed.
 
@@ -49,7 +51,9 @@ The script collects `duplication` (jscpd), `largeFiles` (line count), and `depen
 
 Because CI timing is noisy, benchmark is judged by **percent change against a tolerance band** (`benchmarkTolerance`, default `10`) — not exactly like the other metrics. The band is symmetric: a change inside it is treated as noise in **both** directions, so an in-band speedup does not advance the baseline. That asymmetry matters — ratcheting to a lucky-fast run would make every ordinary run afterwards read as a regression and the gate would eat itself. A benchmark with no baseline entry is adopted on `update`, never failed. Run it in its **own CI job** (like mutation) so it isn't competing for CPU with the rest of the pipeline; a self-hosted/pinned runner can take the tolerance down to ~3%.
 
-`mutation` reads a mutation-testing report set in `reports.mutation`: a stryker `.json` (score = killed+timeout / killed+timeout+survived+nocoverage) or a pitest `.xml` (score = detected / total). **Run it in its own slow CI job**, not on every push — mutation reruns the suite once per mutant. Add it only when the suite is strong; a high score over weak tests is noise.
+`mutation` reads a mutation-testing report set in `reports.mutation`: a stryker `.json` (score = killed+timeout / killed+timeout+survived+nocoverage) or a pitest `.xml` (score = detected / total). **Run it in its own slow CI job**, not on every push — mutation reruns the suite once per mutant. A job of its own needs its own config and folder (so its own `baseline.json`), with only that metric in `metrics`; leave the metric out of the main config, or the main job blocks because its report is missing. The same goes for `benchmark`. Add it only when the suite is strong; a high score over weak tests is noise.
+
+`suppressions` counts comments and annotations that silence a tool (eslint, oxlint, biome, TypeScript, Java `@SuppressWarnings`, NOSONAR, PMD, Checkstyle, noqa, mypy, pylint, rubocop, semgrep, coverage ignores). `skippedTests` counts tests that exist but don't run (`.skip`, `.only`, `.todo`, `xit`, `@Disabled`, `@Ignore`, `pytest.mark.skip`). Both search the text of the `includeExt` files outside `exclude`, so a mention inside a string counts too; that is a constant offset, not a problem for a ratchet.
 
 ### Node
 
@@ -154,7 +158,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write   # PR comment
+  pull-requests: write   # PR comment, and reading the approvals
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -185,6 +189,7 @@ jobs:
       # Pin actions by commit SHA — a tag can be moved, a SHA can't. Keep the version comment so
       # Dependabot (package-ecosystem: github-actions) bumps both together.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2 }   # on a PR, HEAD^1 is the target branch
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 22, cache: npm }
 
@@ -193,12 +198,36 @@ jobs:
       - run: npm exec --no -- eslint . -f json -o reports/eslint.json || true
       - run: npm audit --json > reports/npm-audit.json || true
 
-      - run: node quality-gate.mjs collect
+      # A PR is judged by the target branch's script, config and baseline. Only when a person has
+      # approved a change to them (§3a) does the PR's own copy count.
+      - id: guard
+        if: github.event_name == 'pull_request'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          git show HEAD^1:quality-gate.mjs > "$RUNNER_TEMP/gate.mjs" ||
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"   # this PR is the one adopting the gate
+          # Only reports `approved` here; the block itself is the guard workflow's job.
+          node "$RUNNER_TEMP/gate.mjs" guard --base=HEAD^1 || true
+      - id: ruler
+        env:
+          EVENT: ${{ github.event_name }}
+          APPROVED: ${{ steps.guard.outputs.approved }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+          elif [ "$APPROVED" = true ]; then
+            cp quality-gate.mjs "$RUNNER_TEMP/gate.mjs"
+            echo "args=--base=HEAD^1 --ruler-approved" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=--base=HEAD^1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - run: node "$RUNNER_TEMP/gate.mjs" collect ${{ steps.ruler.outputs.args }}
       # hand the measured metrics to advance-baseline instead of rebuilding there
       - if: github.event_name == 'push'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: metrics, path: metrics.json, retention-days: 1 }
-      - run: node quality-gate.mjs check              # exit 1 blocks the PR
+      - run: node "$RUNNER_TEMP/gate.mjs" check ${{ steps.ruler.outputs.args }}   # exit 1 blocks the PR
 
       - if: always()
         run: cat quality-gate-summary.md >> "$GITHUB_STEP_SUMMARY"
@@ -255,7 +284,7 @@ jobs:
           gh pr merge "$branch" --squash --auto
 ```
 
-`check` on the PR compares against the committed `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate` a **required status check** in the branch ruleset so the block is enforced; the `changes` job exists so that requirement never deadlocks a docs-only PR.
+`check` on the PR compares against the target branch's `baseline.json`; `update` runs only after a merge to main, so a PR can never advance the ratchet on its own. Make `gate` a **required status check** in the branch ruleset so the block is enforced; the `changes` job exists so that requirement never deadlocks a docs-only PR.
 
 **Setup for `advance-baseline`** (once per repo). On a private repo, rulesets, environments and auto-merge depend on the GitHub plan; check that yours includes them.
 
@@ -263,11 +292,87 @@ jobs:
 2. Create an environment named `baseline`, limited to the `main` branch. Store the App's client ID there as the variable `BASELINE_APP_CLIENT_ID` and a generated private key as the secret `BASELINE_APP_PRIVATE_KEY`. As a plain repository secret, any branch that edits a workflow could read the key.
 3. Turn on **Allow auto-merge** (Settings → General).
 4. Confirm `gate` is a required check on `main`, with **Require branches to be up to date before merging** on, so a baseline measured on an older `main` can't merge while the next run is still measuring. Without a required check, `--auto` merges right away with nothing verified.
-5. Keep the App **off** the ruleset's bypass list, or its PR could skip the gate.
+5. Set `baselineBot` in the config to the App's login (`<app-slug>[bot]`), so the guard (§3a) lets its baseline PR through.
+6. Keep the App **off** the ruleset's bypass list, or its PR could skip the gate.
 
 If the ruleset requires approvals, the baseline PR waits for a person like any other. If its checks fail (a noisy metric, for example), it stays open: re-run or investigate it, never mark a check green by hand. Merging it triggers this workflow once more; `update` then finds nothing to change and no new PR is opened.
 
 **Monorepo:** one config + `baseline.json` per area (`frontend/qualitygate.config.json`…), one gate job per area (each a required check), each uploading its own metrics artifact; `advance-baseline` needs all of them, runs `update` per area and commits every baseline in one PR.
+
+---
+
+## 3a. Protecting the ruler
+
+Reading the ruler from the target branch stops a PR from bringing its own. The `guard` check covers the other half: a PR that changes the ruler for the next ones needs a person's approval.
+
+`.github/workflows/quality-gate-guard.yml`:
+
+```yaml
+name: quality-gate-guard
+on:
+  # pull_request_target runs this file from the default branch, so the PR can't edit the check that
+  # judges it. It is only safe because the job never checks out or runs the PR's code: keep it so.
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1  (default branch)
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with: { node-version: 22 }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: node quality-gate.mjs guard
+```
+
+Make `guard` a required check, next to `gate`. In the config:
+
+- `rulerApprovers`: GitHub logins that may approve a ruler change. Empty means nobody can.
+- `protectedPaths`: more files to protect. `dir/` covers a folder, a bare name matches in any folder, a path matches exactly. List the configs that loosen a metric at the source: eslint, jest/vitest coverage, checkstyle, jacoco exclusions.
+- `baselineBot`: login of the App from §3. Its PR passes only if it changes nothing but `baseline.json` and the App itself made the push.
+
+Always protected: `baseline.json`, `qualitygate.config.json`, the gate scripts, `osv-scanner.toml`, `.madgerc`, `.jscpd.json`, `eslint-suppressions.json`, `CODEOWNERS` and `.github/`. A config with another name must go in `protectedPaths`.
+
+**To change the ruler on purpose:** open the PR, have someone in `rulerApprovers` approve it, then re-run `guard` and `gate` (`gate` too, even if it had passed: only then does it use the new ruler). An approval doesn't start them by itself: `pull_request_review` would run the PR's version of the workflow. The approval counts only for the latest commit; a new push needs a new one. Once approved, `gate` uses the PR's ruler.
+
+**Monorepo:** the guard workflow reads the root config and each area's `gate` reads its own, so `rulerApprovers` and `protectedPaths` must be in all of them. Without a root config, pass one with `--config=`.
+
+**CODEOWNERS** adds GitHub's own review requirement on top:
+
+```
+/.github/                  @your-team
+/quality-gate.mjs          @your-team
+/qualitygate.config.json   @your-team
+```
+
+It only blocks if the branch ruleset has **Require review from Code Owners** on. Leave `baseline.json` out: with it in, every baseline PR from the App would wait for a person, and `guard` already covers that file.
+
+**GitHub doesn't let anyone approve their own PR.** An agent that opens PRs with your account is you: you can't approve them. Give the agent an account of its own, or have someone else approve. An approval only proves something if the agent has no access to an approver's account.
+
+### Known ways around the gate
+
+| Attempt | What stops it |
+|---|---|
+| Lower `baseline.json`, raise `tolerances`, turn a metric off, swap the script | `--base` judges by the target branch; `guard` asks for approval |
+| Make a report disappear | an active metric with a baseline and no value blocks |
+| Silence the finding instead of fixing it | `suppressions` |
+| Skip the failing test | `skippedTests` |
+| Delete the test | coverage, and a warning in the summary listing the deleted files |
+| Edit the `gate` workflow in the PR | `guard` asks for approval |
+
+**Still open:**
+- The PR's code runs in the same job that measures it, so a test can write a fake report. Review test and build changes.
+- A tool config left out of `protectedPaths` (an eslint rule turned off, for example) loosens its metric.
+- Anyone with write access can post a check with a required name. In the ruleset, set GitHub Actions as the expected source; a workflow added by the PR can still use the same job name, and `guard` flags it.
+- Adding one more rule to an existing `eslint-disable` comment doesn't raise `suppressions`.
+- A weak test (no real assertion) keeps coverage up. Only `mutation` notices.
+- Removing a single benchmark from the report isn't flagged, only the whole report.
 
 ---
 
@@ -335,7 +440,8 @@ gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$
 ```
 
 **Stop rules — never break these:**
-- Never edit `baseline.json` to make the gate pass. Fix the code, not the bar.
+- Never change the ruler to make the gate pass: baseline, config, gate scripts, CI, lint or coverage config. Fix the code, not the bar. If the ruler is wrong, say so and let a person decide.
+- Never suppress a finding, or skip or delete a test, to make a number better.
 - Never push without the user's confirmation.
 - Never resolve a thread opened by a person.
 - Never force-merge, bypass required checks, or set a check's status by hand.
@@ -350,6 +456,8 @@ gh api graphql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$
 node quality-gate.mjs collect   # → metrics.json (+ .jscpd/ report)
 node quality-gate.mjs check     # compare vs baseline.json → summary + exit 1 on regression
 node quality-gate.mjs update    # advance baseline.json to improved values
+node quality-gate.mjs check --base=origin/main   # judge by the ruler in that git ref (collect takes it too)
+node quality-gate.mjs guard     # in a PR workflow: exit 1 on an unapproved ruler change (§3a)
 node quality-gate.mjs --selftest
 node quality-gate.mjs check --config=path/to/qualitygate.config.json
 node quality-gate.mjs collect --preset=lite   # five fundamentals; --preset=full is the default
@@ -372,4 +480,4 @@ node quality-gate.mjs collect --preset=lite   # five fundamentals; --preset=full
 
 Benchmark rows report a **percent** delta (absolute nanoseconds aren't readable at a glance) and mark in-band noise as ➖.
 
-Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
+Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `rulerApprovers`, `protectedPaths` and `baselineBot` (§3a), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.

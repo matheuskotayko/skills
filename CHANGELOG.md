@@ -10,9 +10,15 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 ### Added
 - `project-readme` skill: professional README for any project, with the `readme-facts.mjs` fact collector.
 - `quality-gate`: `securityIgnore` leaves an `npm audit` advisory with no published fix out of the count, with a required reason and end date.
+- `quality-gate`, protection against a PR that changes its own ruler:
+  - `collect` and `check` take `--base=<ref>` and read the config and baseline from the target branch.
+  - `guard` command and workflow: changing the baseline, config, gate or CI needs approval from someone in `rulerApprovers`.
+  - `suppressions` and `skippedTests` metrics, on by default in the `full` preset, and a warning for deleted test files.
+- `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
 
 ### Changed
 - `quality-gate`:
+  - **Can block setups that passed before:** an active metric with a baseline value and no report now fails `check`. A metric measured in a separate job (mutation, benchmark) must leave the main config's `metrics`.
   - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
   - Babysitting asks before each push and resolves only threads opened by bots.
   - madge and oxlint are pinned to an exact version, and the examples use the version in the project's lockfile.
