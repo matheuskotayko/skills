@@ -95,6 +95,22 @@ mvn -B jmh:benchmark -Djmh.rf=json -Djmh.rff=reports/bench.json
 
 Point `reports.coverage` at a `.json` (jest summary) or `.csv` (jacoco); `reports.lint` at `.json` (eslint) or `.xml` (checkstyle); `reports.mutation` at a stryker `.json` or pitest `.xml`. The script auto-detects by extension. The `security` metric is npm-audit-only; on non-Node projects drop `"security"` from `metrics` and use `osv-gate` below.
 
+### Ignoring an `npm audit` advisory — `securityIgnore`
+
+With `securityBlockLevel: "high"`, a vulnerability with no published fix blocks every PR. `securityIgnore` leaves that advisory out of the count for a limited time:
+
+```json
+"securityIgnore": [
+  {
+    "advisory": "GHSA-xxxx-xxxx-xxxx",
+    "until": "2026-06-30",
+    "reason": "No fixed version published; only reached through a dev dependency."
+  }
+]
+```
+
+All three fields are required, and `until` is `YYYY-MM-DD`, inclusive. An entry that is incomplete or past its date ignores nothing, so the vulnerability blocks again. A package leaves the count only if every advisory behind it is ignored. Adding an entry is a human decision: the agent proposes it and asks.
+
 ### Vulnerabilities on any stack — `osv-gate`
 
 [osv-scanner](https://google.github.io/osv-scanner/) reads lockfiles and SBOMs for npm, Maven, Gradle, pip, Go, Cargo and more, but exits non-zero on *any* finding. [`scripts/osv-gate.mjs`](scripts/osv-gate.mjs) applies a severity cut to its JSON report: **CVSS ≥ 7 (or unscored) blocks**, lower only warns. It's a pass/fail step, not a ratcheted metric — a known-vulnerable dependency must go, not merely "not get worse".
@@ -112,7 +128,7 @@ osv-scanner scan -L target/bom.json --format json > osv.json || true
 node osv-gate.mjs osv.json
 ```
 
-Justified exceptions go in `osv-scanner.toml` (`[[IgnoredVulns]]` with `reason` and `ignoreUntil`), passed via `--config`; osv-scanner drops them from the report. In CI, download a pinned release and verify it against `osv-scanner_SHA256SUMS` before running it.
+Justified exceptions to `osv-gate` go in `osv-scanner.toml` (`[[IgnoredVulns]]` with `reason` and `ignoreUntil`), passed via `--config`; osv-scanner drops them from the report. In CI, download a pinned release and verify it against `osv-scanner_SHA256SUMS` before running it.
 
 ### Other stacks (Python/Ruby/…)
 
@@ -328,4 +344,4 @@ node quality-gate.mjs collect --preset=lite   # five fundamentals; --preset=full
 
 Benchmark rows report a **percent** delta (absolute nanoseconds aren't readable at a glance) and mark in-band noise as ➖.
 
-Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
+Config fields: `root`, `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.

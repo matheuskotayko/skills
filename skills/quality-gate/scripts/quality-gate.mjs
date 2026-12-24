@@ -304,9 +304,41 @@ function collectBenchmark(cfg) {
 function collectSecurity(cfg) {
   const p = cfg.reports?.audit;
   if (!p || !existsSync(p)) return null;
-  const j = readJSON(p);
-  const v = j.metadata?.vulnerabilities || {};
-  return { critical: v.critical || 0, high: v.high || 0 };
+  return countAuditVulns(readJSON(p), ignoredAdvisories(cfg.securityIgnore));
+}
+
+// cfg.securityIgnore: advisories with no published fix, as [{ advisory, until, reason }]. All three
+// are required and `until` is YYYY-MM-DD (inclusive, UTC). An incomplete or expired entry ignores
+// nothing, so the vulnerability counts again and someone has to review the exception.
+export function ignoredAdvisories(entries = [], today = new Date().toISOString().slice(0, 10)) {
+  return entries
+    .filter((e) => e.advisory && e.reason && /^\d{4}-\d{2}-\d{2}$/.test(e.until) && e.until >= today)
+    .map((e) => e.advisory);
+}
+
+// A package drops out only if every advisory behind it is ignored. Pure so --selftest can exercise it.
+export function countAuditVulns(audit, ignored = []) {
+  const totals = audit.metadata?.vulnerabilities || {};
+  const count = { critical: totals.critical || 0, high: totals.high || 0 };
+  const vulns = audit.vulnerabilities;
+  if (!ignored.length || !vulns) return count; // no per-package detail → keep the audit totals
+  for (const [name, { severity }] of Object.entries(vulns)) {
+    const ids = [...rootAdvisories(name, vulns)];
+    if (severity in count && ids.length && ids.every((id) => ignored.includes(id))) count[severity]--;
+  }
+  return count;
+}
+
+// `via` holds either the advisory itself (object with url) or the name of another vulnerable
+// package that leads to it. A cause that can't be traced yields "", which no entry matches.
+function rootAdvisories(name, vulns, seen = new Set(), ids = new Set()) {
+  if (seen.has(name)) return ids;
+  seen.add(name);
+  for (const cause of vulns[name]?.via ?? [""]) {
+    if (cause && typeof cause === "string") rootAdvisories(cause, vulns, seen, ids);
+    else ids.add(String(cause.url || "").split("/").pop());
+  }
+  return ids;
 }
 
 // Which metrics run: explicit config list > --preset > full.
@@ -654,6 +686,32 @@ function selftest() {
   assert(r.regressions.some((x) => x.key === "security.high"), "securityBlockLevel high: high blocks");
   r = compare(base, { metrics: { ...base.metrics, security: { critical: 0, high: 0 } } }, { securityBlockLevel: "high" });
   assert(r.regressions.length === 0, "securityBlockLevel high: no high, no regression");
+
+  // (l6) securityIgnore: only packages fully explained by ignored advisories drop out
+  const advisory = (id) => ({ url: `https://github.com/advisories/${id}` });
+  const audit = {
+    metadata: { vulnerabilities: { critical: 0, high: 3 } },
+    vulnerabilities: {
+      "lib-a": { severity: "high", via: [advisory("GHSA-aaaa")] },
+      "lib-b": { severity: "high", via: ["lib-a", "lib-b"] },
+      "lib-c": { severity: "high", via: ["lib-a", advisory("GHSA-cccc")] },
+    },
+  };
+  assert(countAuditVulns(audit).high === 3, "securityIgnore: no ignore list uses the audit totals");
+  assert(countAuditVulns(audit, ["GHSA-aaaa"]).high === 1, "securityIgnore: a package with another cause still counts");
+  assert(countAuditVulns(audit, ["GHSA-zzzz"]).high === 3, "securityIgnore: an unrelated id ignores nothing");
+  assert(countAuditVulns(audit, ["aaaa"]).high === 3, "securityIgnore: a partial id ignores nothing");
+  assert(countAuditVulns({ metadata: audit.metadata }, ["GHSA-aaaa"]).high === 3, "securityIgnore: no package detail keeps the totals");
+  const untraced = { metadata: { vulnerabilities: { high: 1 } }, vulnerabilities: { x: { severity: "high", via: ["gone", advisory("GHSA-aaaa")] } } };
+  assert(countAuditVulns(untraced, ["GHSA-aaaa"]).high === 1, "securityIgnore: an untraceable cause still counts");
+  const entry = { advisory: "GHSA-aaaa", until: "2026-06-30", reason: "no fix published" };
+  const active = (e, today = "2026-06-30") => ignoredAdvisories([e], today).length === 1;
+  assert(active(entry), "securityIgnore: valid through the until date");
+  assert(!active(entry, "2026-07-01"), "securityIgnore: an expired entry counts again");
+  assert(!active({ ...entry, until: undefined }), "securityIgnore: until is required");
+  assert(!active({ ...entry, until: "30/06/2026" }), "securityIgnore: until must be YYYY-MM-DD");
+  assert(!active({ ...entry, reason: "" }), "securityIgnore: reason is required");
+  assert(!active({ ...entry, advisory: "" }), "securityIgnore: advisory is required");
 
   console.log("selftest OK");
 }
