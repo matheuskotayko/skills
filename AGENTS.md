@@ -35,6 +35,10 @@ skill is installed for it.
   Quick start first. Anything long — a full recipe table, a report template, a worked example —
   moves to `REFERENCE.md` with a one-line pointer left behind. Don't duplicate content between
   the two.
+- **Ecosystem-agnostic**: a skill adapts to any language, framework and CI, and never assumes one
+  project's setup. It detects the stack first. Where a script supports only some stacks, the skill
+  says which ones and what to do on the others, and the script stops with an error on input it can't
+  read instead of reporting a clean result.
 - **Scripts** are zero-dependency Node (ESM, `#!/usr/bin/env node`), pure functions exported for
   testing, no framework, no build step. Any script with non-trivial logic (a parser, a comparator,
   a branch) ships a `--selftest` — inline `assert` calls, no fixtures/test framework. Run it
