@@ -29,6 +29,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `agent-context`: `context-audit.mjs` reports instruction files and docs with their size, `AGENTS.md` files that Claude Code skips because of a `CLAUDE.md` or `CLAUDE.local.md`, broken links and imports, docs nothing leads to, and lines repeated across files. It lists files through git, so it doesn't walk `node_modules`.
 
 ### Changed
+- `secret-scan`: the history purge step says to back up first, that every clone must be made again, and that forks and open pull requests keep the secret.
 - `agent-context`: `AGENTS.md` alone is the default, and pointer files are for listed exceptions. It asks for an OK on the list of files before deleting any. It no longer says that nothing reads `.agents/skills/`: Codex and Antigravity do, and the skill root now follows the tools the team runs.
 - `self-pentest`: `pentest-map.mjs` reads each route with its own annotations, middleware and handler:
   - It no longer calls an open route guarded because of its neighbour's guard, a comment or a similar name, and it finds routes it used to miss (no path, multi-line, chained, renamed routers, blueprints, Kotlin, Next.js).

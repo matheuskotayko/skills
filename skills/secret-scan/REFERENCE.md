@@ -56,7 +56,14 @@ node secret-scan.mjs scan --root=. --git    # + git history (all commits)
 When a secret is found in tracked code or history:
 
 1. **Rotate/revoke the key first.** Assume it's already scraped — bots watch public pushes within seconds. A key removed from history but not rotated is still a live key someone copied.
-2. **Then purge history** so it stops leaking to new clones:
+2. **Then purge history** so it stops leaking to new clones. This rewrites every commit after the
+   leak and the push overwrites every remote branch, so first:
+   - keep a backup: `git clone --mirror <repo> backup.git`;
+   - tell everyone with a clone to stop pushing, and to clone again afterwards, since a rebase
+     brings the old commits back;
+   - expect old copies to survive: forks, open pull requests, CI caches and other clones keep
+     the secret, which is why step 1 comes first.
+
    ```bash
    git filter-repo --path path/to/file --invert-paths     # or replace the string
    # or BFG: java -jar bfg.jar --replace-text secrets.txt
