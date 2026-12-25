@@ -23,6 +23,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
 - `self-pentest`: a target sheet, what to ask before each kind of request, a ledger to undo what the test created, and a rule that keeps tokens and personal data out of the report.
 - `self-pentest`: a control request before calling an attack held, an access matrix (`pentest-map.mjs --roles=`), and how to measure the layers below the first one that refuses.
+- `self-pentest`: a scope choice (full system or a slice such as the auth core), OWASP Top 10:2025 coverage, and frontend and infrastructure checks.
 - `scripts/route-map-test.mjs` measures `pentest-map.mjs` on labeled route files, apart from its selftest. It takes a path, to compare versions.
 
 ### Changed
