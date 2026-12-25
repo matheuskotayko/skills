@@ -53,7 +53,7 @@ After opening a PR, the agent drives it to green instead of waiting on a human: 
 
 ## Setup
 
-Copy [scripts/qualitygate.config.example.json](scripts/qualitygate.config.example.json) to `qualitygate.config.json`, point `reports.*` at the files your stack already produces (jest/jacoco coverage, eslint/checkstyle, npm audit), set `maxFileLines`, and turn metrics on/off in `metrics`. Per-stack collection commands are in [REFERENCE.md](REFERENCE.md).
+Copy [scripts/qualitygate.config.example.json](scripts/qualitygate.config.example.json) to `qualitygate.config.json`, point `reports.*` at the files your stack already produces (jest/jacoco/coverage.py coverage, eslint/checkstyle/ruff/rubocop, npm audit), set `maxFileLines`, and turn metrics on/off in `metrics`. Per-stack collection commands are in [REFERENCE.md](REFERENCE.md).
 
 **Lite or full.** Pick how much runs with `--preset`:
 

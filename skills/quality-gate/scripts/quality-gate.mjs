@@ -23,7 +23,7 @@
 
 import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, mkdtempSync, mkdirSync, rmSync, appendFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { basename, join, relative } from "node:path";
+import { basename, extname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 
@@ -173,104 +173,109 @@ export function reportPaths(p, exists = existsSync) {
   return paths.length ? paths : null;
 }
 
-// jacoco CSV: sum INSTRUCTION_MISSED / INSTRUCTION_COVERED across every row of every file, so
-// multi-module coverage is weighted by size, not an average of percentages.
-export function jacocoCoverage(csvs) {
-  let missed = 0, covered = 0;
-  for (const csv of csvs) {
-    for (const r of csv.trim().split("\n").slice(1)) {
+// A report the gate can't read stops the run. Counting it as 0 would look like a perfect lint, or
+// freeze a coverage baseline that nothing can ever drop below.
+function unreadable(path, expected) {
+  console.error(`${path}: unknown report format (expected ${expected})`);
+  process.exit(2);
+}
+
+// One coverage report as { covered, total, pct? }; null = unknown format.
+//   .json  jest/vitest json-summary, or coverage.py `coverage json` (branches included when measured)
+//   .csv   jacoco: instructions summed over every row
+export function coverageCounts(raw, ext) {
+  if (ext === ".json") {
+    const report = JSON.parse(raw);
+    const jest = [report?.total?.lines, report?.total?.statements].find((x) => Number.isFinite(x?.pct) || Number.isFinite(x?.total));
+    if (jest) return jest;
+    const py = report?.totals;
+    if (!Number.isFinite(py?.percent_covered)) return null;
+    return {
+      covered: py.covered_lines + (py.covered_branches || 0),
+      total: py.num_statements + (py.num_branches || 0),
+    };
+  }
+  if (ext === ".csv") {
+    const [header, ...rows] = raw.trim().split("\n");
+    if (!header.includes("INSTRUCTION_MISSED")) return null;
+    let covered = 0, total = 0;
+    for (const r of rows) {
       const c = r.split(",");
-      missed += Number(c[3]) || 0;
       covered += Number(c[4]) || 0;
+      total += (Number(c[3]) || 0) + (Number(c[4]) || 0);
     }
+    return { covered, total };
   }
-  const total = missed + covered;
-  return total ? round((covered / total) * 100) : null;
+  return null;
 }
 
-// jest json-summary: one report = its pct; several = summed covered/total lines (size-weighted).
-export function jestCoverage(reports) {
-  if (reports.length === 1) {
-    const t = reports[0].total;
-    return round(t?.lines?.pct ?? t?.statements?.pct ?? null);
-  }
+// One report = its own pct when it has one; several = summed covered/total, so a module weighs by its size.
+export function coveragePercent(counts) {
+  if (counts.length === 1 && Number.isFinite(counts[0].pct)) return round(counts[0].pct);
   let covered = 0, total = 0;
-  for (const r of reports) {
-    covered += r.total?.lines?.covered || 0;
-    total += r.total?.lines?.total || 0;
+  for (const c of counts) {
+    covered += c.covered || 0;
+    total += c.total || 0;
   }
   return total ? round((covered / total) * 100) : null;
 }
 
-// coverage: jest json-summary (total.lines.pct) or jacoco CSV path(s).
 function collectCoverage(cfg) {
   const paths = reportPaths(cfg.reports?.coverage);
   if (!paths) return null;
-  const p = paths[0];
-  if (p.endsWith(".json")) return jestCoverage(paths.filter((x) => x.endsWith(".json")).map(readJSON));
-  if (p.endsWith(".csv")) return jacocoCoverage(paths.map((x) => readFileSync(x, "utf8")));
-  return null;
+  const same = paths.filter((p) => extname(p) === extname(paths[0])); // lines and instructions don't add up
+  return coveragePercent(same.map((p) => coverageCounts(readFileSync(p, "utf8"), extname(p))
+    ?? unreadable(p, "a jest json-summary, coverage.py json or jacoco csv")));
 }
 
-// lint: eslint json (count messages) or checkstyle xml (count <error> tags).
-// With the complexity metric active, its violations live in the same
-// report — counting them here too would make one complex function regress two metrics, and
-// turning the rule on would regress lint by the whole backlog. `complexityRule` = rule to skip
-// (eslint ruleId; checkstyle is matched by "Cyclomatic" in the source, as in countComplexity).
-export function countLint(raw, ext, complexityRule = null) {
+// The rule id of every violation in a lint report; null = unknown format.
+//   .json  eslint (or oxlint-report.mjs), rubocop, ruff
+//   .xml   checkstyle, which many linters can write
+export function lintRules(raw, ext) {
   if (ext === ".json") {
-    const results = JSON.parse(raw);
-    return results.reduce(
-      (n, f) => n + (f.messages?.filter((m) => !complexityRule || m.ruleId !== complexityRule).length || 0),
-      0,
-    );
+    const report = JSON.parse(raw);
+    if (Array.isArray(report)) {
+      if (report.every((f) => Array.isArray(f?.messages))) return report.flatMap((f) => f.messages.map((m) => m.ruleId));
+      if (report.every((v) => v?.filename && "code" in v)) return report.map((v) => v.code);
+      return null;
+    }
+    if (Array.isArray(report?.files) && report.files.every((f) => Array.isArray(f?.offenses))) {
+      return report.files.flatMap((f) => f.offenses.map((o) => o.cop_name));
+    }
+    return null;
   }
-  if (ext === ".xml") {
-    const errors = raw.match(/<error\b[^>]*>/g) || [];
-    return complexityRule ? errors.filter((e) => !/\bsource="[^"]*Cyclomatic/.test(e)).length : errors.length;
+  if (ext === ".xml" && /<checkstyle\b/.test(raw)) {
+    return (raw.match(/<error\b[^>]*>/g) || []).map((e) => e.match(/\bsource="([^"]*)"/)?.[1]);
   }
   return null;
 }
 
-// Sum `count` over every lint report (one per module); null if none exists or a format is unknown.
-function sumLintReports(cfg, count) {
-  const paths = reportPaths(cfg.reports?.lint);
-  if (!paths) return null;
-  let total = 0;
-  for (const p of paths) {
-    const ext = p.endsWith(".json") ? ".json" : p.endsWith(".xml") ? ".xml" : null;
-    const n = ext ? count(readFileSync(p, "utf8"), ext) : null;
-    if (n == null) return null;
-    total += n;
-  }
-  return total;
+// checkstyle and rubocop name the rule "Cyclomatic…"; eslint calls it `complexity` and ruff C901.
+// `complexityRule` in the config is for a linter with another id (oxlint).
+const isComplexity = (id, rule = "complexity") =>
+  /Cyclomatic/.test(id) || id === rule || (rule === "complexity" && id === "C901");
+
+// Complexity violations live in the lint report. When the complexity metric is on, lint skips them:
+// one complex function would regress two metrics, and turning the rule on would regress lint by the
+// whole backlog.
+export const countLint = (rules, { skipComplexity, rule } = {}) =>
+  rules.filter((id) => !(skipComplexity && isComplexity(id, rule))).length;
+export const countComplexity = (rules, rule) => rules.filter((id) => isComplexity(id, rule)).length;
+
+// Rule ids of every lint report together (one report per module); null if there is none.
+function collectLintRules(cfg) {
+  return reportPaths(cfg.reports?.lint)?.flatMap((p) => lintRules(readFileSync(p, "utf8"), extname(p))
+    ?? unreadable(p, "eslint, rubocop or ruff json, or checkstyle xml")) ?? null;
 }
 
 function collectLint(cfg, skipComplexity) {
-  const rule = skipComplexity ? cfg.complexityRule || "complexity" : null;
-  return sumLintReports(cfg, (raw, ext) => countLint(raw, ext, rule));
-}
-
-// complexity: count violations of the cyclomatic-complexity rule in the lint report.
-// Pure so --selftest can exercise it. eslint json: messages with ruleId === rule.
-// checkstyle xml: <error> whose source mentions "Cyclomatic".
-export function countComplexity(raw, ext, rule = "complexity") {
-  if (ext === ".json") {
-    const results = JSON.parse(raw);
-    return results.reduce(
-      (n, f) => n + (f.messages?.filter((m) => m.ruleId === rule).length || 0),
-      0,
-    );
-  }
-  if (ext === ".xml") {
-    return (raw.match(/<error\b[^>]*\bsource="[^"]*Cyclomatic[^"]*"/g) || []).length;
-  }
-  return null;
+  const rules = collectLintRules(cfg);
+  return rules && countLint(rules, { skipComplexity, rule: cfg.complexityRule });
 }
 
 function collectComplexity(cfg) {
-  // reuse the lint report(s) (eslint `complexity` / checkstyle CyclomaticComplexity)
-  return sumLintReports(cfg, (raw, ext) => countComplexity(raw, ext, cfg.complexityRule || "complexity"));
+  const rules = collectLintRules(cfg);
+  return rules && countComplexity(rules, cfg.complexityRule);
 }
 
 // madge exits 1 when it finds a cycle, with the result on stdout. Taking that as a failure would
@@ -368,7 +373,10 @@ function collectBenchmark(cfg) {
 function collectSecurity(cfg) {
   const p = cfg.reports?.audit;
   if (!p || !existsSync(p)) return null;
-  return countAuditVulns(readJSON(p), ignoredAdvisories(cfg.securityIgnore));
+  const audit = readJSON(p);
+  // a failed `npm audit` writes { error }, which would count as no vulnerabilities
+  if (!audit?.metadata?.vulnerabilities) unreadable(p, "npm audit json with its totals");
+  return countAuditVulns(audit, ignoredAdvisories(cfg.securityIgnore));
 }
 
 // Exceptions (securityIgnore, codeIgnore) need every key in `required` plus `reason` and `until`
@@ -811,17 +819,25 @@ function selftest() {
     { messages: [{ ruleId: "complexity" }, { ruleId: "no-unused-vars" }, { ruleId: "complexity" }] },
     { messages: [{ ruleId: "complexity" }] },
   ]);
-  assert(countComplexity(eslintJson, ".json", "complexity") === 3, "must count only complexity-rule messages");
+  assert(countComplexity(lintRules(eslintJson, ".json")) === 3, "must count only complexity-rule messages");
   // multiple reports per metric
   const header = "GROUP,PACKAGE,CLASS,INSTRUCTION_MISSED,INSTRUCTION_COVERED\n";
-  assert(jacocoCoverage([header + "g,p,A,10,90\n", header + "g,p,B,90,10\n"]) === 50, "jacoco sums instructions across modules");
-  assert(jacocoCoverage([header + "g,p,A,0,300\n", header + "g,p,B,100,0\n"]) === 75, "larger module weighs more");
+  const coverageOf = (ext, ...raws) => coveragePercent(raws.map((x) => coverageCounts(typeof x === "string" ? x : JSON.stringify(x), ext)));
+  assert(coverageOf(".csv", header + "g,p,A,10,90\n", header + "g,p,B,90,10\n") === 50, "jacoco sums instructions across modules");
+  assert(coverageOf(".csv", header + "g,p,A,0,300\n", header + "g,p,B,100,0\n") === 75, "larger module weighs more");
   assert(reportPaths(["a", "b"], (x) => x === "b")?.join() === "b", "missing report is skipped");
   assert(reportPaths(["a"], () => false) === null, "no report = metric absent");
   const jr = (c, t) => ({ total: { lines: { covered: c, total: t, pct: (c / t) * 100 } } });
-  assert(jestCoverage([jr(50, 100)]) === 50, "single jest report uses pct");
-  assert(jestCoverage([jr(0, 300), jr(100, 100)]) === 25, "jest reports weighted by lines");
+  assert(coverageOf(".json", jr(50, 100)) === 50, "single jest report uses pct");
+  assert(coverageOf(".json", jr(0, 300), jr(100, 100)) === 25, "jest reports weighted by lines");
+  assert(coverageOf(".json", { total: { lines: { covered: 0, total: 0, pct: "Unknown" } } }) === null, "jest without lines = metric absent, not 0");
   assert(reportPaths("a", () => true)?.join() === "a", "single path still works");
+  const py = (c, n, branches = {}) => ({ totals: { covered_lines: c, num_statements: n, percent_covered: (c / n) * 100, ...branches } });
+  assert(coverageOf(".json", py(80, 100)) === 80, "coverage.py: percent_covered");
+  assert(coverageOf(".json", py(80, 100, { covered_branches: 10, num_branches: 50 })) === 60, "coverage.py: branches count when measured");
+  assert(coverageOf(".json", py(0, 300), py(100, 100)) === 25, "coverage.py reports weighted by size");
+  for (const [raw, ext] of [['{"result":{"line":92}}', ".json"], ["[]", ".json"], ["null", ".json"], ["a,b\n1,2", ".csv"], ["<x/>", ".xml"]])
+    assert(coverageCounts(raw, ext) === null, `coverage: unknown format is not a number: ${raw}`);
 
   // (h) mutation score drops → regression (higher_is_better)
   const mbase = { metrics: { ...base.metrics, mutation: 60 } };
@@ -910,13 +926,21 @@ function selftest() {
 
   // (l4) lint does not double-count complexity violations when the complexity metric is on
   const eslintRaw = JSON.stringify([{ messages: [{ ruleId: "complexity" }, { ruleId: "no-unused-vars" }] }]);
-  assert(countLint(eslintRaw, ".json") === 2, "without complexity active, lint counts every message");
-  assert(countLint(eslintRaw, ".json", "complexity") === 1, "with complexity active, lint skips the complexity rule");
-  const csRaw = '<file><error source="com.puppycrawl.tools.checkstyle.checks.metrics.CyclomaticComplexityCheck"/>'
-    + '<error source="com.puppycrawl.tools.checkstyle.checks.imports.UnusedImportsCheck"/></file>';
-  assert(countLint(csRaw, ".xml") === 2, "checkstyle: without complexity active, lint counts every error");
-  assert(countLint(csRaw, ".xml", "complexity") === 1, "checkstyle: with complexity active, lint skips Cyclomatic errors");
-  assert(countComplexity(csRaw, ".xml") === 1, "checkstyle: complexity counts only Cyclomatic errors");
+  const checkstyle = '<checkstyle><file><error source="com.puppycrawl.tools.checkstyle.checks.metrics.CyclomaticComplexityCheck"/>'
+    + '<error source="com.puppycrawl.tools.checkstyle.checks.imports.UnusedImportsCheck"/></file></checkstyle>';
+  const rubocop = JSON.stringify({ files: [{ path: "a.rb", offenses: [{ cop_name: "Metrics/CyclomaticComplexity" }, { cop_name: "Style/Foo" }] }, { path: "b.rb", offenses: [] }] });
+  const ruff = JSON.stringify([{ code: "C901", filename: "a.py" }, { code: null, filename: "a.py" }]); // null = syntax error
+  for (const [tool, raw, ext] of [["eslint", eslintRaw, ".json"], ["checkstyle", checkstyle, ".xml"], ["rubocop", rubocop, ".json"], ["ruff", ruff, ".json"]]) {
+    const rules = lintRules(raw, ext);
+    assert(countLint(rules) === 2, `${tool}: without complexity active, lint counts everything`);
+    assert(countLint(rules, { skipComplexity: true }) === 1, `${tool}: with complexity active, lint skips the complexity rule`);
+    assert(countComplexity(rules) === 1, `${tool}: complexity counts only its rule`);
+  }
+  const ox = ["eslint(complexity)", "complexity"];
+  assert(countComplexity(ox, "eslint(complexity)") === 1, "complexityRule replaces the default id");
+  assert(lintRules("[]", ".json").length === 0 && lintRules("<checkstyle></checkstyle>", ".xml").length === 0, "a clean report is 0 violations");
+  for (const [raw, ext] of [['[{"type":"convention","symbol":"x"}]', ".json"], ['{"diagnostics":[]}', ".json"], ["null", ".json"], ["<pmd><file/></pmd>", ".xml"], ["x", ".txt"]])
+    assert(lintRules(raw, ext) === null, `lint: unknown format is not 0: ${raw}`);
 
   // (l5) securityBlockLevel "high": high blocks; unset keeps upstream (high only warns)
   r = compare(base, { metrics: { ...base.metrics, security: { critical: 0, high: 2 } } });

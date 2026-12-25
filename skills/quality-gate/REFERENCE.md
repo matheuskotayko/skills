@@ -37,9 +37,9 @@ Directions are fixed in the script, not the file: `coverage` and `mutation` high
 
 The script collects `duplication` (jscpd), `largeFiles` (line count), `suppressions` and `skippedTests` (text search), and `dependencies` (madge) itself. For `coverage`, `lint`, `complexity`, `mutation`, and `security` it reads a report file whose path you set in `reports.*`. Generate those reports before running `collect`.
 
-`reports.coverage` and `reports.lint` also accept a **list of paths** — one report per module in a multi-module build (Maven modules, monorepo packages). Missing files are skipped; jacoco CSVs are summed by instruction count and jest summaries by covered/total lines, so a big module weighs more than a small one (don't mix formats in one list); lint counts are summed.
+`reports.coverage` and `reports.lint` also accept a **list of paths** — one report per module in a multi-module build (Maven modules, monorepo packages). Missing files are skipped; jacoco CSVs are summed by instruction count and jest and coverage.py summaries by covered/total lines, so a big module weighs more than a small one (don't mix formats in one list); lint counts are summed.
 
-`complexity` reuses the **lint report** — turn the cyclomatic rule on so violations land there. In eslint: `"complexity": ["warn", 10]` in your config (the script counts messages whose `ruleId` matches `complexityRule`, default `"complexity"`). In checkstyle: the `CyclomaticComplexity` module (the script counts `<error>` whose `source` mentions `Cyclomatic`). When `complexity` is active, those violations are **not** also counted by `lint` — otherwise one complex function would regress two metrics, and turning the rule on would regress lint by the whole backlog.
+`complexity` reuses the **lint report** — turn the cyclomatic rule on so violations land there. In eslint: `"complexity": ["warn", 10]` in your config (the script counts messages whose `ruleId` matches `complexityRule`, default `"complexity"`). In checkstyle: the `CyclomaticComplexity` module (the script counts `<error>` whose `source` mentions `Cyclomatic`). ruff (`C901`) and rubocop (`Metrics/CyclomaticComplexity`) are recognized without `complexityRule`. When `complexity` is active, those violations are **not** also counted by `lint` — otherwise one complex function would regress two metrics, and turning the rule on would regress lint by the whole backlog.
 
 `duplication` runs jscpd over every format it knows (markdown, json, xml…), so editing docs would move the code-duplication number. Restrict it with `duplicationFormats` (jscpd format names, e.g. `["typescript", "java"]` — not extensions) and exclude paths with `duplicationIgnore` (globs; jscpd ignores `exclude` and `.jscpdignore` here). `dependencies` uses madge, which only reads `.js` by default: a TS project needs a `.madgerc` with `{"fileExtensions": ["ts", "tsx"]}`, or it reports 0 cycles silently. jscpd, madge and oxlint are pinned to an exact version so a release can't shift the baseline under you.
 
@@ -99,7 +99,7 @@ mvn -B org.pitest:pitest-maven:mutationCoverage -Dpit.reportFormats=XML
 mvn -B jmh:benchmark -Djmh.rf=json -Djmh.rff=reports/bench.json
 ```
 
-Point `reports.coverage` at a `.json` (jest summary) or `.csv` (jacoco); `reports.lint` at `.json` (eslint) or `.xml` (checkstyle); `reports.mutation` at a stryker `.json` or pitest `.xml`. The script auto-detects by extension. The `security` metric is npm-audit-only; on non-Node projects drop `"security"` from `metrics` and use `osv-gate` below.
+Point `reports.coverage` at a `.json` (jest summary) or `.csv` (jacoco); `reports.lint` at `.json` (eslint) or `.xml` (checkstyle); `reports.mutation` at a stryker `.json` or pitest `.xml`. Python and Ruby reports are below. A coverage, lint or audit report in an unknown format stops `collect` with exit 2 and the file name, instead of counting as 0. The `security` metric is npm-audit-only; on non-Node projects drop `"security"` from `metrics` and use `osv-gate` below.
 
 ### Ignoring an `npm audit` advisory — `securityIgnore`
 
@@ -187,7 +187,21 @@ Copy `secret-scan.mjs` from the [secret-scan](../secret-scan/SKILL.md) skill nex
 
 ### Other stacks (Python/Ruby/…)
 
-The comparator is agnostic — only the recipe is missing. Produce a coverage number and a lint count however your stack does (e.g. `coverage json`, `rubocop --format json`) and point `reports.*` at the output. `duplication` and `largeFiles` already work everywhere.
+```bash
+# Python: coverage.py → reports/coverage.json, ruff → reports/ruff.json (enable C901 for complexity)
+coverage run -m pytest && coverage json -o reports/coverage.json
+ruff check --output-format json -o reports/ruff.json . || true
+
+# Ruby: rubocop → reports/rubocop.json (Metrics/CyclomaticComplexity is on by default)
+rubocop --format json --out reports/rubocop.json || true
+```
+
+Any other tool works if its result is written in a format the script reads:
+
+- **Lint:** checkstyle XML, which many linters can write.
+- **Coverage:** the jest summary shape. For SimpleCov: `jq '{total:{lines:{pct:.result.line}}}' coverage/.last_run.json > reports/coverage.json`. With a list of reports, give `covered` and `total` instead of `pct`.
+
+`duplication` works on any language jscpd knows. `largeFiles`, `suppressions` and `skippedTests` read only the `includeExt` files (default: JS, TS, Java, Python, Ruby), so add your extension there, such as `.go`.
 
 ---
 
@@ -634,4 +648,4 @@ node quality-gate.mjs collect --preset=lite   # five fundamentals; --preset=full
 
 Benchmark rows report a **percent** delta (absolute nanoseconds aren't readable at a glance) and mark in-band noise as ➖.
 
-Config fields: `root` (a folder or a list of folders), `maxFileLines`, `complexityRule` (eslint rule id, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `codeIgnore`, `codeMinConfidence`, `codeExt` and `codeSummaryFile` (§2), `rulerApprovers`, `protectedPaths` and `baselineBot` (§3a), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
+Config fields: `root` (a folder or a list of folders), `maxFileLines`, `complexityRule` (rule id in the lint report, default `complexity`), `benchmarkTolerance` (percent band, default `10`), `benchmarkHigherIsBetter` (set `true` for ops/sec), `benchmarkUnit` (display only, default `ms`), `metrics` (active list), `includeExt`, `exclude`, `duplicationFormats`, `duplicationIgnore`, `tolerances` (absolute-point band per % metric), `securityBlockLevel` (`"high"` makes high vulns block), `securityIgnore` (advisories left out until a date, §2), `codeIgnore`, `codeMinConfidence`, `codeExt` and `codeSummaryFile` (§2), `rulerApprovers`, `protectedPaths` and `baselineBot` (§3a), `reports.{coverage,lint,audit,mutation,benchmark}` (coverage/lint accept a list), `summaryFile`. `--selftest` runs inline asserts (regression blocks, ratchet advances, critical blocks / high warns) and needs no config.
