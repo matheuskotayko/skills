@@ -2,7 +2,7 @@
 // secret-scan.mjs — find exposed secrets in the working tree and git history.
 // Zero dependencies, Node >= 18, ESM. Named-pattern based (like gitleaks), high
 // signal over entropy noise. Exits 1 when a non-allowlisted secret is found, so
-// it works as a pass/fail CI gate.
+// it works as a pass/fail CI gate. Exits 2 when it can't read what it was asked to.
 //
 //   scan  --root=.            scan the working tree
 //   scan  --git              scan git history (all commits) too
@@ -115,12 +115,22 @@ function scanTree(root) {
 
 // --- git-history scan --------------------------------------------------------
 // A secret committed once is compromised even if later removed — it lives in history.
-function scanGit(root) {
+// Throws when it can't read the whole history: a clean report must mean "read and clean".
+export function scanGit(root) {
+  const git = (...args) => execFileSync("git", ["-C", root, ...args],
+    { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  try { git("rev-parse", "--git-dir"); } catch {
+    throw new Error(`--git: ${root} is not a git repository, so there is no history to read`);
+  }
+  if (git("rev-parse", "--is-shallow-repository").trim() === "true")
+    throw new Error("--git: shallow clone, history is incomplete. Fetch it all first (git fetch --unshallow, or fetch-depth: 0 in CI)");
   let out;
   try {
-    out = execFileSync("git", ["-C", root, "log", "-p", "--all", "--no-color", "--unified=0"],
-      { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-  } catch { return []; }
+    out = git("log", "-p", "--all", "--no-color", "--unified=0");
+  } catch (e) {
+    const why = e.code === "ENOBUFS" ? "history is over 256 MB" : (e.stderr || e.message).toString().trim().split("\n")[0];
+    throw new Error(`--git: could not read history (${why})`);
+  }
   const findings = [];
   let sha = "?";
   for (const line of out.split("\n")) {
@@ -178,7 +188,20 @@ function selftest() {
   execFileSync("git", ["init", "-q", dir]);
   writeFileSync(join(dir, "configura\u00e7\u00e3o.yml"), `key: ${aws}\n`);
   assert(scanTree(dir).length === 1, "scan a file whose name has accents");
+
+  // --git stops instead of reporting a clean history it never read
+  const throws = (fn, re) => { try { fn(); return false; } catch (e) { return re.test(e.message); } };
+  const plain = mkdtempSync(join(tmpdir(), "secret-scan-"));
+  assert(throws(() => scanGit(plain), /not a git repository/), "--git outside a repo stops");
+  const g = (cwd, ...a) => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { stdio: "ignore" });
+  g(dir, "add", "-A"); g(dir, "commit", "-qm", "one");
+  writeFileSync(join(dir, "b.txt"), "x\n"); g(dir, "add", "-A"); g(dir, "commit", "-qm", "two");
+  assert(scanGit(dir).length === 1, "--git finds the key in history");
+  const shallow = join(plain, "shallow");
+  execFileSync("git", ["clone", "-q", "--depth", "1", `file://${dir}`, shallow], { stdio: "ignore" });
+  assert(throws(() => scanGit(shallow), /shallow/), "--git on a shallow clone stops");
   rmSync(dir, { recursive: true, force: true });
+  rmSync(plain, { recursive: true, force: true });
 
   console.log("selftest OK");
 }
@@ -200,7 +223,9 @@ if (argv[0] !== "scan") {
 const root = arg("root", ".");
 const out = arg("out", "secret-scan.md");
 const findings = scanTree(root);
-if (argv.includes("--git")) findings.push(...scanGit(root));
+if (argv.includes("--git")) {
+  try { findings.push(...scanGit(root)); } catch (e) { console.error(e.message); process.exit(2); }
+}
 writeFileSync(out, report(findings));
 console.log(`wrote ${out} — ${findings.length} potential secret(s)`);
 if (findings.length) process.exit(1); // pass/fail gate
