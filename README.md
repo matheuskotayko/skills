@@ -36,7 +36,7 @@ The agent picks a skill from its description, reads the short `SKILL.md`, and pu
 | Quality | [quality-gate](skills/quality-gate/SKILL.md) | Ratchet CI gate: a PR may add code but never regress a metric. Also includes a loop that drives the PR to green. |
 | Security | [self-pentest](skills/self-pentest/SKILL.md) | Red-teams your own app before release. It scores each attack by how many independent layers stop it, then writes fix reports and ready-to-paste issues. |
 | Security | [secret-scan](skills/secret-scan/SKILL.md) | Finds exposed keys, tokens, and passwords in the working tree and git history. It redacts every match and fails CI. |
-| Agents | [agent-context](skills/agent-context/SKILL.md) | Reorganizes `AGENTS.md` / `CLAUDE.md` into one canonical source per directory. Splits out deep docs and prunes stale context. |
+| Agents | [agent-context](skills/agent-context/SKILL.md) | Reorganizes agent docs around one `AGENTS.md` per directory. Splits out deep docs, prunes stale context, and audits for hidden instructions, broken links and orphan docs. |
 | Career | [brag-doc](skills/brag-doc/SKILL.md) | Turns git history, merged PRs, and metric trends into evidence-backed résumé bullets. |
 | Career | [career-profile](skills/career-profile/SKILL.md) | Writes LinkedIn, résumé, and portfolio copy from validated facts, using the X-Y-Z method. Chains with `brag-doc`. |
 | Docs | [project-readme](skills/project-readme/SKILL.md) | Writes or rewrites a project's README in a professional structure, including only the sections the repo has evidence for. Fits any stack. |

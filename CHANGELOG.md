@@ -26,8 +26,10 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `self-pentest`: a control request before calling an attack held, an access matrix (`pentest-map.mjs --roles=`), and how to measure the layers below the first one that refuses.
 - `self-pentest`: a scope choice (full system or a slice such as the auth core), OWASP Top 10:2025 coverage, and frontend and infrastructure checks.
 - `scripts/route-map-test.mjs` measures `pentest-map.mjs` on labeled route files, apart from its selftest. It takes a path, to compare versions.
+- `agent-context`: `context-audit.mjs` reports instruction files and docs with their size, `AGENTS.md` files that Claude Code skips because of a `CLAUDE.md` or `CLAUDE.local.md`, broken links and imports, docs nothing leads to, and lines repeated across files. It lists files through git, so it doesn't walk `node_modules`.
 
 ### Changed
+- `agent-context`: `AGENTS.md` alone is the default, and pointer files are for listed exceptions. It asks for an OK on the list of files before deleting any. It no longer says that nothing reads `.agents/skills/`: Codex and Antigravity do, and the skill root now follows the tools the team runs.
 - `self-pentest`: `pentest-map.mjs` reads each route with its own annotations, middleware and handler:
   - It no longer calls an open route guarded because of its neighbour's guard, a comment or a similar name, and it finds routes it used to miss (no path, multi-line, chained, renamed routers, blueprints, Kotlin, Next.js).
   - The authz column is now **found**, **unclear**, **none** or **public**, with the guard next to it, and the report opens with what it could not read.
