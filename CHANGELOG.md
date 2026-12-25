@@ -27,6 +27,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
   - It no longer calls an open route guarded because of its neighbour's guard, a comment or a similar name, and it finds routes it used to miss (no path, multi-line, chained, renamed routers, blueprints, Kotlin, Next.js).
   - The authz column is now **found**, **unclear**, **none** or **public**, with the guard next to it, and the report opens with what it could not read.
   - It refuses to replace an existing report without `--force`, and exits 1 when it finds no route.
+- `self-pentest`: production is allowed when the user chooses it, with a sandbox recommended first. The agent confirms the target before the first request and asks before bulk or flooding tests. The examples no longer drop a table, run a third-party script or read cloud credentials.
 - `quality-gate`:
   - **Can block setups that passed before:** an active metric with a baseline value and no report now fails `check`. A metric measured in a separate job (mutation, benchmark) must leave the main config's `metrics`.
   - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
