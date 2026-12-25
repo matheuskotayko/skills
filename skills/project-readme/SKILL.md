@@ -29,7 +29,8 @@ actually run.
 5. **Write the rest** in catalog order. Short paragraphs. Tables for comparisons and matrices.
    Code blocks only for commands someone will run.
 6. **Verify.** Run every install and quick-start command you wrote, or say plainly which ones
-   you couldn't. Check every relative link and badge URL. Make sure nothing in the README claims
+   you couldn't. Ask first before one that changes things outside the project: a global install,
+   `sudo`, a system package, a shell profile. Check every relative link and badge URL. Make sure nothing in the README claims
    a feature the code lacks.
 7. **Check who else reads the README.** Run `grep -rn README` over build, packaging, and docs
    tooling. If the README is copied into a release, such as a `LEIA-ME`, a help tab, or a package
