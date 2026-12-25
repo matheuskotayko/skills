@@ -23,6 +23,10 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
 
 ### Changed
+- `self-pentest`: `pentest-map.mjs` reads each route with its own annotations, middleware and handler:
+  - It no longer calls an open route guarded because of its neighbour's guard, a comment or a similar name, and it finds routes it used to miss (no path, multi-line, chained, renamed routers, blueprints, Kotlin, Next.js).
+  - The authz column is now **found**, **unclear**, **none** or **public**, with the guard next to it, and the report opens with what it could not read.
+  - It refuses to replace an existing report without `--force`, and exits 1 when it finds no route.
 - `quality-gate`:
   - **Can block setups that passed before:** an active metric with a baseline value and no report now fails `check`. A metric measured in a separate job (mutation, benchmark) must leave the main config's `metrics`.
   - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
