@@ -18,6 +18,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
   - `code` command: a new Semgrep finding blocks the PR, an old one is only listed, and an incomplete analysis blocks. Exceptions go in `codeIgnore`, with a reason and an end date.
   - CI recipe with pinned Semgrep and rules, and with `secret-scan`.
 - `quality-gate`: `root` accepts a list of folders.
+- `quality-gate` reads Python and Ruby reports: `coverage json`, ruff and rubocop.
 - `secret-scan`: `secret-scan:ignore` in a comment skips a reviewed false positive. `quality-gate` counts it in `suppressions`.
 - `scripts/code-security-test.mjs` measures detection and false positives with real Semgrep, on this and older versions.
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
@@ -34,6 +35,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `self-pentest`: production is allowed when the user chooses it, with a sandbox recommended first. The agent confirms the target before the first request and asks before bulk or flooding tests. The examples no longer drop a table, run a third-party script or read cloud credentials.
 - `quality-gate`:
   - **Can block setups that passed before:** an active metric with a baseline value and no report now fails `check`. A metric measured in a separate job (mutation, benchmark) must leave the main config's `metrics`.
+  - **Can block setups that passed before:** a coverage, lint or `npm audit` report in an unknown format stops `collect` with exit 2. Before, it counted as 0, so a failed `npm audit` looked like no vulnerabilities and an unread coverage could become a baseline of 0. That coverage baseline rises by itself on the next `update`; a `lint` or `complexity` baseline of 0 taken from ruff has to be removed by hand, or the real count blocks.
   - The `advance-baseline` recipe opens its PR with a GitHub App token and auto-merges it once the required checks pass. It no longer marks checks green by itself. Existing setups need the App described in `REFERENCE.md` §3.
   - Babysitting asks before each push and resolves only threads opened by bots.
   - madge and oxlint are pinned to an exact version, and the examples use the version in the project's lockfile.
