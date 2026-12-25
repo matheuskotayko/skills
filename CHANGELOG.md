@@ -43,6 +43,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
   - madge and oxlint are pinned to an exact version, and the examples use the version in the project's lockfile.
 
 ### Fixed
+- `secret-scan --git` no longer reports a clean history it never read. Outside a git repo, on a shallow clone, or on a history over 256 MB it exits 2 with the reason and writes no report. Before, it said "No secrets found" and exited 0.
 - `quality-gate`:
   - `update` leaves `baseline.json` untouched when no metric changed.
   - `oxlint-report.mjs` fails when oxlint can't run, instead of reporting 0 violations.

@@ -15,7 +15,7 @@ node scripts/secret-scan.mjs scan --root=. --git    # + full git history
 node scripts/secret-scan.mjs --selftest
 ```
 
-Writes `secret-scan.md` and exits `1` if anything is found — so it drops straight into CI as a pass/fail gate. Every match in the report is **redacted** (type + 4-char prefix only); the report never quotes a secret.
+Writes `secret-scan.md` and exits `1` if anything is found — so it drops straight into CI as a pass/fail gate. With `--git` it exits `2`, writing no report, when it can't read the whole history: not a git repo, a shallow clone, or a history over 256 MB. Every match in the report is **redacted** (type + 4-char prefix only); the report never quotes a secret.
 
 ## What it catches
 

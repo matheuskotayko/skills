@@ -82,7 +82,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }          # full history for --git
-      - run: node secret-scan.mjs scan --root=. --git
+      - run: node secret-scan.mjs scan --root=. --git   # exit 2 on a shallow clone
       - if: always()
         run: cat secret-scan.md >> "$GITHUB_STEP_SUMMARY"
 ```
