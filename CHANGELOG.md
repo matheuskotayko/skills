@@ -21,6 +21,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `secret-scan`: `secret-scan:ignore` in a comment skips a reviewed false positive. `quality-gate` counts it in `suppressions`.
 - `scripts/code-security-test.mjs` measures detection and false positives with real Semgrep, on this and older versions.
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
+- `self-pentest`: a target sheet, what to ask before each kind of request, a ledger to undo what the test created, and a rule that keeps tokens and personal data out of the report.
 
 ### Changed
 - `self-pentest`: `pentest-map.mjs` reads each route with its own annotations, middleware and handler:
