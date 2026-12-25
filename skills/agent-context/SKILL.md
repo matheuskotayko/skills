@@ -1,81 +1,66 @@
 ---
 name: agent-context
-description: Reorganize a repo's AI-agent instruction files into a canonical layout — one AGENTS.md per directory as the single source of truth, deep topic docs split under docs/, and project skills consolidated in .claude/skills/, plus an optional CLAUDE.md pointer only where Claude Code needs one — then makes the canonical file actionable (numbered invariants with what guarantees them, a task-to-doc routing table, an upkeep protocol) and prunes stale context agents would read as current. Use when a CLAUDE.md or AGENTS.md is bloated, duplicated, or drifted out of sync, when setting up agent instructions for a repo or monorepo, or when the user mentions organizing, splitting, or cleaning up AI context, CLAUDE.md, or AGENTS.md.
+description: Reorganizes a repo's AI-agent documentation around one AGENTS.md per directory, with topic docs under docs/ and one copy of each project skill, and makes it actionable - numbered invariants with what guarantees them, a task-to-doc routing table and an upkeep protocol. Audits for instructions a tool never loads, broken links, docs nothing leads to and rules kept in two places. Use when a CLAUDE.md or AGENTS.md is bloated, duplicated, or drifted out of sync, when setting up agent instructions for a repo or monorepo, or when the user mentions organizing, splitting, or cleaning up AI context, CLAUDE.md, or AGENTS.md.
 ---
 
 # Organize agent context
 
-One source of truth per directory, optional thin pointers where a tool needs one, deep detail split out and loaded
-on demand. Works for a single repo or a monorepo.
+One source of truth per directory, deep detail split into docs and read on demand. The work is on
+documentation: open source code only to confirm a fact a doc states.
+
+```bash
+node <skill-dir>/scripts/context-audit.mjs --root=.   # read-only, any language, needs only Node
+```
+
+It lists instruction files and docs with their size, `AGENTS.md` files hidden from Claude Code,
+broken links and imports, docs nothing leads to, and lines repeated across files. It goes through
+git, so it never reads `node_modules` or build output.
 
 ## Target layout
 
 | File | Role |
 |---|---|
-| `AGENTS.md` (per directory) | **Canonical.** Read natively by Codex, Cursor, the Copilot coding agent and Claude Code (v2.1.277+, only when no `CLAUDE.md` exists); Gemini CLI and other Copilot surfaces need a pointer. Only what applies to *every* task: stack, structure, invariant rules, pointers. Aim under ~200 lines. |
-| `CLAUDE.md` (per directory) | **Optional** thin pointer: `@AGENTS.md` + one line "don't add rules here, edit AGENTS.md". Claude Code reads `AGENTS.md` directly only when no `CLAUDE.md` exists above the cwd; once one exists it reads that and ignores a bare `AGENTS.md`. Keep the pointer only if a `CLAUDE.md` is already there or someone runs an older/restricted Claude Code. |
-| `GEMINI.md`, `.github/copilot-instructions.md` | Same thin pointer, only for tools the team actually uses. Gemini CLI reads `GEMINI.md` unless `context.fileName` is configured. Never a second copy of the rules. |
-| `<pkg>/docs/*.md` | One file per topic — the *why* and *how*. Reference, loaded on demand, linked from `AGENTS.md`. Split here only when `AGENTS.md` outgrows ~200 lines. |
-| `.claude/skills/<name>/` | Project skills, one real dir each, versioned. |
+| `AGENTS.md` (per directory) | **Canonical.** Only what applies to *every* task there: stack, structure, invariants, pointers. Aim under ~200 lines. |
+| `<pkg>/docs/*.md` | One file per topic, the *why* and *how*, linked from `AGENTS.md`. |
+| Project skills | One real directory per skill. Which root: [REFERENCE.md](REFERENCE.md) § Skills. |
+| `CLAUDE.md`, `GEMINI.md`, `copilot-instructions.md` | **Not needed by default**, since current agents read `AGENTS.md`. Add a pointer only for an exception in [REFERENCE.md](REFERENCE.md) § Which tool reads what. |
 
-Monorepo: root `AGENTS.md` (overview + team + repo map + cross-cutting rules) plus one `AGENTS.md`
-per package. Nested `CLAUDE.md` files load on demand when the agent touches that directory.
+Monorepo: a root `AGENTS.md` (overview, repo map, cross-cutting rules) plus one per package. Some
+tools never load the nested one by themselves, so the root says it in words: "before touching
+`api/`, read `api/AGENTS.md`".
 
 ## Workflow
 
-1. **Recon.** Run the audit block below. List every instruction file with its line count, and any
-   `CLAUDE.md`/`AGENTS.md` pair that has drifted.
-2. **Pick canonical.** `AGENTS.md` per directory. If both a `CLAUDE.md` and `AGENTS.md` hold real
-   content, the fuller / more current one wins → it *becomes* `AGENTS.md`; the stale one is discarded.
-3. **Split by altitude.** Walk the canonical file top to bottom. For each section:
-   - a rule that applies every task (short "always / never X") → **stays** in `AGENTS.md`
-   - narrative, a lookup table, a runbook, a per-feature deep-dive → **moves** to
-     `<pkg>/docs/<topic>.md` with a one-line pointer left behind. Rule stays, explanation moves.
-   - verify facts against the code as you go — stale canonical files lie; recover anything real
-     that no file documents.
-   - history in running text ("added in v39", "used to be…", "phase 4") → **out**; git keeps it.
-     A *why* that still drives decisions stays as a short **Why** block.
-4. **Shape the canonical file.** Numbered invariants, each with **Guaranteed by** (a test, the
-   compiler/lint, or review only); a **Read before…** table routing each kind of task to its doc;
-   a **Keeping context current** section; a standard header on every `docs/*.md`. Formats and
-   examples: [REFERENCE.md](REFERENCE.md) § Shaping the canonical file.
-5. **Prune what reads as current but isn't.** A doc site duplicating `docs/`, specs of delivered
-   features, loose review/notes files, code comments pointing at a pointer file. Move anything still
-   true into the canonical place, then delete. See [REFERENCE.md](REFERENCE.md) § Pruning.
-6. **Write the pointers — only where needed.** If a `CLAUDE.md` holds nothing but the old rules, delete
-   it once its content is in `AGENTS.md`. Keep or write one when it must stay (it has Claude-only
-   lines, or someone's Claude Code is pre-2.1.277 / can't read `AGENTS.md` directly): `@AGENTS.md` +
-   the "don't duplicate" line. Use the `@import`, not a symlink, on native Windows. Same pointer for `GEMINI.md`
-   / `copilot-instructions.md` when those tools are in use — see [REFERENCE.md](REFERENCE.md) § Other tools.
-7. **Consolidate skills.** One skill root: `.claude/skills/`. See [REFERENCE.md](REFERENCE.md) § Skills.
-8. **Verify.** New Claude Code session → `/context` lists the files under **Memory files**. Re-run
-   the audit block: no dangling pointers, no stray `@token` imports in `AGENTS.md`, no broken
-   relative links, and every test/class/endpoint named in an invariant found by `grep`.
+1. **Audit.** Run the script. For each directory with more than one instruction file, diff them.
+2. **Pick canonical.** The fuller, more current file becomes `AGENTS.md`. Bring over whatever only
+   the other one says.
+3. **Split by altitude.** For each section of the canonical file:
+   - a rule for every task ("always / never X") **stays**;
+   - narrative, lookup table, runbook, per-feature detail **moves** to `docs/<topic>.md`, leaving a
+     one-line pointer;
+   - history ("added in v39", "used to be…") goes **out**, git keeps it. A *why* that still drives
+     decisions stays as a short **Why**.
+   - Check the names a section cites (test, class, command, path) with a search for that name.
+     Something you can't confirm is reported to the user, not silently kept or dropped.
+4. **Shape it.** Numbered invariants with **Guaranteed by**, a **Read before…** table, a **Keeping
+   context current** section, a header on each doc. Formats: [REFERENCE.md](REFERENCE.md) § Shaping the canonical file.
+5. **Prune** what reads as current but isn't: [REFERENCE.md](REFERENCE.md) § Pruning.
+6. **Unhide `AGENTS.md`.** Where the audit says Claude Code skips it, remove a `CLAUDE.md` that adds
+   nothing, or put `@AGENTS.md` in the one that stays. `CLAUDE.local.md` hides it too, and that file
+   is the user's own: propose the line, don't edit it unasked.
+7. **Consolidate skills** into one real copy each.
+8. **Verify.** Run the audit again: nothing hidden, broken or orphaned that you can't explain. Then
+   open a new session in the agent the team uses and confirm the file loaded (Claude Code: `/context`).
 
-## Audit block
+## Before deleting anything
 
-```bash
-# every agent instruction file + size, smallest first
-# -r on xargs (skip the command on empty input): with none found, plain `xargs wc -l`
-# runs `wc -l` with no file arg and hangs reading stdin — exactly the fresh-repo case this skill targets.
-find . \( -name CLAUDE.md -o -name AGENTS.md -o -name .cursorrules -o -name copilot-instructions.md \) \
-  -not -path '*/node_modules/*' -print0 | xargs -0 -r wc -l | sort -n
-# drift: diff each CLAUDE.md against its sibling AGENTS.md
-# stray @imports in AGENTS.md that Claude Code would try to load (bare @word, not in backticks)
-# same empty-input guard (-r): grep with zero file args reads stdin and hangs. -print0/xargs, not
-# an unquoted $files: zsh doesn't word-split it and hands grep one long, nonexistent file name.
-find . -name AGENTS.md -not -path '*/node_modules/*' -print0 \
-  | xargs -0 -r grep -nE '(^|[[:space:]])@[A-Za-z]' | grep -vE '`@' || true
-```
+Move what is still true, search for references to the file, then **show the user the list of files
+to delete, with the reason and where the content went, and wait for an OK**. Say which ones are
+untracked or git-ignored: git can't bring those back.
 
 ## Don't
 
-- Add `SECURITY.md` unless the repo is public with outside vulnerability reporters.
-- Add `CHANGELOG.md` unless the project cuts versioned releases.
-- Split `docs/` preemptively — only split a file already over ~200 lines.
-- Copy a PR/issue template verbatim — adapt it to the repo's real verification commands, drop
-  sections that don't apply (semver, changelog-gate).
-- Bundle a copy of a script inside a skill — the script lives in `scripts/`, the `SKILL.md` points
-  at it.
-
-Claude Code loading mechanics, skill consolidation detail, and a worked before/after: [REFERENCE.md](REFERENCE.md).
+- Keep the same rule in two files. The audit shows repeated lines.
+- Split `docs/` preemptively; only split a file already over ~200 lines.
+- Add `SECURITY.md`, `CHANGELOG.md` or PR templates the project has no use for.
+- Bundle a copy of a script the repo also runs inside a skill; point at the one copy.
