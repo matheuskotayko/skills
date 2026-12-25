@@ -22,6 +22,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 - `scripts/code-security-test.mjs` measures detection and false positives with real Semgrep, on this and older versions.
 - `scripts/gate-bypass-test.mjs` tries the known ways around the gate. It takes a path, to compare versions.
 - `self-pentest`: a target sheet, what to ask before each kind of request, a ledger to undo what the test created, and a rule that keeps tokens and personal data out of the report.
+- `self-pentest`: a control request before calling an attack held, an access matrix (`pentest-map.mjs --roles=`), and how to measure the layers below the first one that refuses.
 
 ### Changed
 - `self-pentest`: `pentest-map.mjs` reads each route with its own annotations, middleware and handler:
@@ -42,6 +43,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
   - In the CI recipe, a PR that changes the ruler is also judged by its own, so a stricter one can't break main after the merge.
   - `dependencies` counts circular dependencies. Before, finding a cycle made madge exit 1 and the metric was dropped, so the gate never saw one.
 - `secret-scan`: the script no longer reports its own test strings when copied into a project, and no longer skips files with accents in the name.
+- `self-pentest` fix recipes: the balance transfer stops when the debit changes no row, and the SSRF guard connects to the address it checked and checks each redirect.
 
 ## [1.0.0] - 2026-11-11
 
