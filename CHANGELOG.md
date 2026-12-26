@@ -8,6 +8,7 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 ## [Unreleased]
 
 ### Added
+- `SECURITY.md`: how to report a vulnerability in private, and what counts as one here.
 - `project-readme` skill: professional README for any project, with the `readme-facts.mjs` fact collector.
 - `quality-gate`: `securityIgnore` leaves an `npm audit` advisory with no published fix out of the count, with a required reason and end date.
 - `quality-gate`, protection against a PR that changes its own ruler:
