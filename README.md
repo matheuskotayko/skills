@@ -99,6 +99,8 @@ for f in scripts/*.mjs skills/*/scripts/*.mjs; do node "$f" --selftest; done
 
 CI runs both on every push and PR.
 
+Found a vulnerability? Report it privately, as described in [SECURITY.md](SECURITY.md).
+
 ## Attribution
 
 - **`quality-gate`** implements Lucas Montano's ratchet and AI-babysitting method from [Como garantir qualidade de código com IA](https://youtu.be/qToBgU8K4Ms). The concept is his. The script, recipes, and CI workflow are this repo's.

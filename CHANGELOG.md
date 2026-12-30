@@ -7,7 +7,14 @@ incompatibly. A minor version means a new skill or feature. A patch version mean
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-30
+
+Major version because `quality-gate` can block setups that passed before: read its entries under
+Changed before you update. Update `secret-scan` too: in 1.0.0, `--git` could report a clean history
+it had not read.
+
 ### Added
+- `SECURITY.md`: how to report a vulnerability in private, and what counts as one here.
 - `project-readme` skill: professional README for any project, with the `readme-facts.mjs` fact collector.
 - `quality-gate`: `securityIgnore` leaves an `npm audit` advisory with no published fix out of the count, with a required reason and end date.
 - `quality-gate`, protection against a PR that changes its own ruler:
@@ -125,5 +132,6 @@ First tagged release. Everything below is included.
 - `quality-gate` skill.
 - `write-a-skill` and `grill-while-coding` skills (since removed).
 
-[Unreleased]: https://github.com/matheuskotayko/skills/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/matheuskotayko/skills/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/matheuskotayko/skills/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/matheuskotayko/skills/releases/tag/v1.0.0
